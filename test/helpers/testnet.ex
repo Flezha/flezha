@@ -1,6 +1,6 @@
 defmodule Flezha.Testnet do
   @moduledoc """
-  Supervises the Node.js testnet daemon the `:testnet`-tagged scenarios drive.
+  Supervises the Node.js testnet daemon the memory drift load test can read from.
   Compiled outside `:prod` only.
   """
 
@@ -18,7 +18,7 @@ defmodule Flezha.Testnet do
   """
   def ws_port, do: Application.fetch_env!(:flezha, :testnet_ws_port)
 
-  @doc "The endpoint the `:testnet` scenarios dial."
+  @doc "The endpoint the daemon serves."
   def ws_uri, do: "ws://localhost:#{ws_port()}"
 
   @doc """

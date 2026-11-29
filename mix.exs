@@ -323,13 +323,8 @@ defmodule Flezha.MixProject do
       docs: [&register_highlighters/1, &docs_tutorials_and_assistant_map/1],
       # The reference runner every test launches, built once per run.
       test: [&build_test_runner/1, "test"],
-      # Build the WebSocket testnet bundle that several `mix test` cases
-      # reach for over WS (`flezha_test.exs` "websocket plugin connection
-      # start", "beam msg forward plugin connection start", "relay flow
-      # generation -> beam msg forward"). The bundle output at
-      # `test/apps/testnet/dist/index.js` is not in git; without this
-      # alias those cases skip with a clear message rather than crash
-      # inside the WS plugin connect path.
+      # Build the WebSocket testnet bundle `Flezha.Testnet` serves. The
+      # bundle output at `test/apps/testnet/dist/index.js` is not in git.
       "test.setup": [
         &testnet_checked_out/1,
         "cmd npm --prefix test/apps/testnet install",

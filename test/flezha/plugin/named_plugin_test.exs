@@ -23,6 +23,7 @@ defmodule FlezhaTest.Plugin.NamedPluginTest do
   alias Flezha.State.TestHelpers
   alias FlezhaTest.Fixtures.RelayFixture
   alias FlezhaTest.Helper.NodeTestHelper
+  alias FlezhaTest.Helper.RelayTestHelper
   alias FlezhaTest.Helper.WebsocketServer
 
   @namespace "named_plugin_ns"
@@ -323,6 +324,29 @@ defmodule FlezhaTest.Plugin.NamedPluginTest do
 
       assert err =~
                "plugin 'cli_taken' is already enabled in namespace '#{@namespace}' (plugin.id_taken)"
+    end
+  end
+
+  # fails when: the output sink a test attached outlives it, so a later test
+  # attaching one to a relay of the same id keeps the earlier test's receiver.
+  describe "an output sink attached by a test" do
+    for run <- 1..2 do
+      test "answers the test that attached it, run #{run} of 2" do
+        relay_id = "sink_owner_op"
+        on_exit(fn -> RelayFixture.stop(relay_id, @namespace) end)
+
+        {:ok, _} =
+          relay_id
+          |> RelayFixture.get(@factory)
+          |> RelayFixture.start(@namespace)
+          |> RelayFixture.attach_output_msg(@namespace)
+
+        assert {:ok, %Plugin{opts: %{recv_pid: receiver}}} =
+                 HubManager.plugin_entry(@namespace, relay_id <> "_output_msg_handler")
+
+        assert receiver == self()
+        assert RelayTestHelper.send_sync_io(relay_id, @namespace, "owned")
+      end
     end
   end
 end

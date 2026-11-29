@@ -108,20 +108,6 @@ defmodule FlezhaTest.Tiers do
       self_skip: true
     },
     %{
-      tag: :testnet,
-      runs_in: :manual,
-      workflow: nil,
-      reason:
-        "the WebSocket testnet daemon serves a bundle `mix test.setup` builds from " <>
-          "test/apps/testnet, which is npm install plus a build no CI job runs",
-      within: nil,
-      excluded: true,
-      needs: "`mix test.setup`, then a free port Flezha.Testnet.ws_port/0 derives",
-      transports: [:uds],
-      doc: "The test tiers",
-      self_skip: false
-    },
-    %{
       tag: :postgres_integration,
       runs_in: :manual,
       workflow: nil,

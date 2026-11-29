@@ -227,7 +227,6 @@ this page that is not here.
 | `:steps_crash_resume` | `nightly-e2e.yml`, a subset of `:system` | no | the same runtime; the crash-and-resume slice |
 | `:interop` | `nightly-e2e.yml` | no | two SDK runtimes in one run, and a namespace no other tier is using |
 | `:multi_node` | `nightly-e2e.yml` | no | a peer BEAM this tier boots and stops mid-suite |
-| `:testnet` | a person | no | `mix test.setup`, then a free port `Flezha.Testnet.ws_port/0` derives |
 | `:postgres_integration` | a person | no | the `postgres` compose service |
 | `:s3_integration` | a person | no | the `s3` compose service and `S3_INTEGRATION=1` |
 | `:memory_drift` | a person | no | `MIX_RUN_MEMORY_DRIFT=1` and the time the harness takes |
