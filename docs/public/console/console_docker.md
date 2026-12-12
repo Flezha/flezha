@@ -205,8 +205,8 @@ $ docker compose logs console | grep -E 'NodeConnector|Endpoint'
 ```
 
 ```output
-[info] Running FlezhaConsoleWeb.Endpoint with Bandit 1.10.3 at :::4000 (http)
-[info] [NodeConnector] Reached the controller controller at https://172.18.0.3:8765
+[info] Running FlezhaConsoleWeb.Endpoint with Bandit 1.14.1 at :::4000 (http)
+[info] [NodeConnector] Reached the controller controller at https://172.28.0.2:8765
 ```
 
 Open http://localhost:4000 and sign in with `ADMIN_EMAIL` and `ADMIN_PASSWORD`. The top
@@ -216,7 +216,9 @@ bar names the controller it reached, and the key icon the principal it acts as,
 ## Add an account
 
 ```sh
-$ docker compose exec console bin/flezha_console rpc 'FlezhaConsole.Release.ensure_admin("ops@example.com", "a long passphrase")'
+$ docker compose exec -e FLEZHA_CONSOLE_ADMIN_EMAIL=ops@example.com \
+  -e FLEZHA_CONSOLE_ADMIN_PASSWORD='a long passphrase' \
+  console bin/flezha_console eval FlezhaConsole.Release.ensure_admin
 ```
 
 ## Stop and clean up

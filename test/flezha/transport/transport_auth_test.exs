@@ -229,9 +229,10 @@ defmodule Flezha.Transport.TransportAuthTest do
       # A regular file where the state directory belongs: nothing can be written under it.
       File.write!(Path.dirname(cookie_file()), "")
 
-      {out, dist, _cookie, _home} = source_env_sh("start")
+      {out, dist, cookie, _home} = source_env_sh("start")
       assert out =~ "refusing to start Erlang distribution"
       assert dist == "none"
+      assert cookie =~ ~r/^[0-9a-f]{64}$/
     end
 
     # OTP reads `$HOME/.erlang.cookie` when no command line names a cookie, so
@@ -276,8 +277,12 @@ defmodule Flezha.Transport.TransportAuthTest do
         refute File.exists?(Path.dirname(cookie_file())), "#{command} wrote a cookie"
       end
 
+      # Without distribution the VM still needs some value, or the release
+      # script falls back to releases/COOKIE, which no release ships.
       for command <- ~w(eval version) do
-        assert {out, "none", "", home} = source_env_sh(command)
+        assert {out, "none", throwaway, home} = source_env_sh(command)
+        assert {_, "none", other, _} = source_env_sh(command)
+        assert throwaway =~ ~r/^[0-9a-f]{64}$/ and throwaway != other, command
         refute out =~ "[flezha]", command
         assert home == Path.join(tmp_base(), "user"), command
         refute File.exists?(Path.dirname(cookie_file())), "#{command} wrote a cookie"

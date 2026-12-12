@@ -33,6 +33,11 @@
 
 ### Fixed
 
+- A controller image given `FLEZHA_PLUGINS` and no `RELEASE_COOKIE` starts on a fresh volume
+  again. The plugin sync before its first start exited looking for a cookie file the image
+  does not ship, so the controller never started.
+- The console guides add an account with `bin/flezha_console eval`, as `rpc` cannot reach a
+  console that starts no Erlang distribution.
 - A QUIC stream the controller resets or stops reading reaches the runner as that, not as a
   clean end, and a writer waiting on it is answered at once.
 - A fast QUIC writer no longer grows the controller's read buffer past one chunk, and two

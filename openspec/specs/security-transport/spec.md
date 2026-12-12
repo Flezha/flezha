@@ -99,7 +99,9 @@ other release command, including `flzvm remote` and the `flzvm eval` behind the 
 verbs, SHALL only read it and SHALL NOT mint or change it;
 with nothing to read it SHALL persist nothing, and its call SHALL reach no node and
 report the node unreachable. A node start that can neither be given nor mint a cookie
-SHALL refuse to start distribution rather than proceed without one, and SHALL say so. The cookie SHALL NOT appear on the command line of any process the release
+SHALL refuse to start distribution rather than proceed without one, and SHALL say so. A
+command that runs with distribution disabled, a `flzvm eval` before any node has started
+included, SHALL still run, under a random value of its own that it never persists. The cookie SHALL NOT appear on the command line of any process the release
 starts, the node itself or `flzvm remote`, because any local user can read a
 command line; each VM SHALL be given it through an owner-only cookie file of its own, written from
 `RELEASE_COOKIE` or the minted value, which the runtime reads before distribution starts,
@@ -131,6 +133,12 @@ while the processes the node spawns see the user's own home directory.
 
 - **WHEN** a node starts with no cookie provisioned and the release cannot generate or persist one
 - **THEN** it SHALL start with distribution disabled, SHALL log the reason, and SHALL NOT fail the boot
+
+#### Scenario: A plugin sync before the first start runs
+
+- **GIVEN** a controller image with no cookie provisioned and an empty state directory
+- **WHEN** its entrypoint runs `flz plugin sync` for `FLEZHA_PLUGINS` before the first start
+- **THEN** the sync SHALL run, no cookie file SHALL be written, and the controller SHALL start
 
 #### Scenario: A CLI verb run before the first start creates no cookie
 

@@ -189,7 +189,7 @@ $ journalctl -u flezha-console | grep -E 'NodeConnector|Endpoint'
 ```
 
 ```output
-[info] Running FlezhaConsoleWeb.Endpoint with Bandit 1.10.3 at :::4000 (http)
+[info] Running FlezhaConsoleWeb.Endpoint with Bandit 1.14.1 at :::4000 (http)
 [info] [NodeConnector] Reached the controller 127.0.0.1 at http://127.0.0.1:8765
 ```
 
@@ -199,7 +199,9 @@ Open http://localhost:4000 and sign in with `FLEZHA_CONSOLE_ADMIN_EMAIL` and
 ## Add an account
 
 ```sh
-$ sudo sh -c 'set -a; . /etc/flezha_console/console.env; set +a; /opt/flezha_console/bin/flezha_console rpc '\''FlezhaConsole.Release.ensure_admin("ops@example.com", "a long passphrase")'\'''
+$ sudo sh -c 'set -a; . /etc/flezha_console/console.env; set +a;
+  FLEZHA_CONSOLE_ADMIN_EMAIL=ops@example.com FLEZHA_CONSOLE_ADMIN_PASSWORD="a long passphrase" \
+  /opt/flezha_console/bin/flezha_console eval FlezhaConsole.Release.ensure_admin'
 ```
 
 ## Update it

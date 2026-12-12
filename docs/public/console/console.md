@@ -77,11 +77,14 @@ release that reaches the controller over the HTTP API.
 ## Accounts
 
 There is no sign-up page. The account in `FLEZHA_CONSOLE_ADMIN_EMAIL` exists from the first
-start, and its password follows `FLEZHA_CONSOLE_ADMIN_PASSWORD`. Make further accounts inside the
-running console, where its release is:
+start, and its password follows `FLEZHA_CONSOLE_ADMIN_PASSWORD`. Make further accounts with the
+same call, from the console's release folder with its settings, naming the account in those two
+variables. The console starts no Erlang distribution, so this runs beside it as `eval`, not
+`rpc`:
 
 ```sh
-$ bin/flezha_console rpc 'FlezhaConsole.Release.ensure_admin("ops@example.com", "a long passphrase")'
+$ FLEZHA_CONSOLE_ADMIN_EMAIL=ops@example.com FLEZHA_CONSOLE_ADMIN_PASSWORD='a long passphrase' \
+  bin/flezha_console eval FlezhaConsole.Release.ensure_admin
 ```
 
 The same call sets a new password for an account that exists. A password is 12 to 72
