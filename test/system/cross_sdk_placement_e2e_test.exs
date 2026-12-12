@@ -36,6 +36,11 @@ defmodule FlezhaTest.System.CrossSdkPlacementE2ETest do
 
   @moduletag skip: FlezhaTest.Tiers.skip_unless_included(:interop)
 
+  # The scenario reads a killed runner's loss within seconds, which only the
+  # socket transport reports: the kernel closes the socket. Over QUIC a killed
+  # peer is noticed after the liveness window.
+  @moduletag transport: :uds
+
   alias Flezha.Relay.Builder
   alias Flezha.Relay.ClassRegistry
   alias Flezha.Runner.FleetManager

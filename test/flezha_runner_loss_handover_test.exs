@@ -1,8 +1,10 @@
 defmodule FlezhaTest.RunnerLossHandover do
   alias Flezha.Convergence.Loop
   alias Flezha.Convergence.Snapshot, as: ConvergenceSnapshot
+  alias Flezha.Config
   alias Flezha.Runner.FleetManager
   alias Flezha.Service.HubManager
+  alias Flezha.Service.PortPilot
   alias Flezha.Service.RelayManager
   alias Flezha.State.TestHelpers
   alias FlezhaTest.Fixtures.RelayFixture
@@ -465,6 +467,76 @@ defmodule FlezhaTest.RunnerLossHandover do
     NodeTestHelper.stop_peer_node(peer_pid, peer)
   end
 
+  # A runner reaches another controller over QUIC, so a runner that loses its
+  # controller's listener takes its relays to the one it reaches: the
+  # controller it left withdraws the factory after the grace, and the hub moves
+  # the relays there with their state.
+  @tag :multi_node
+  @tag :quic_move
+  @tag timeout: 120_000
+  test "a QUIC runner that cannot reach its controller takes its relays to another" do
+    {peer_pid, peer} = NodeTestHelper.start_healing_peer(:quic_move)
+    :erpc.call(peer, Application, :put_env, [:flezha, :group_withdraw_grace_ms, 500])
+
+    # The runner walks its list in a random order, so this controller's listener
+    # is down until the runner has reached the peer.
+    NodeTestHelper.stop_listener(node(), :quic)
+    on_exit(fn -> NodeTestHelper.start_listener(node(), :quic) end)
+
+    command = PortPilot.launch_command(NodeTestHelper.spawn_runtime(), :test, @temp_namespace)
+    addresses = Enum.map_join([peer, node()], ",", &quic_address/1)
+
+    {port, _} =
+      NodeTestHelper.open_runner_port(command,
+        transport: :quic,
+        env: [{"FLEZHA_QUIC_ADDRESSES", addresses}]
+      )
+
+    on_exit(fn -> NodeTestHelper.ensure_port_dead(port) end)
+
+    assert NodeTestHelper.wait_until(fn -> runners_on(peer) != [] end, 30_000),
+           "the runner never reached the peer; it printed:\n" <> NodeTestHelper.printed(port)
+
+    NodeTestHelper.start_listener(node(), :quic)
+
+    # Until the runner reaches this controller, only the peer is in the hub.
+    op =
+      :erpc.call(peer, RelayFixture, :start_on, [
+        peer,
+        "quic_move",
+        @test_store_input_factory,
+        [namespace: @temp_namespace]
+      ])
+
+    # The deadline is read on the peer's own monotonic clock.
+    deadline = :erpc.call(peer, System, :monotonic_time, [:millisecond]) + 10_000
+    input = [op, @temp_namespace, "before_move", %{}, deadline]
+    :erpc.call(peer, RelayTestHelper, :send_confirmed, input)
+
+    await_durable(peer, op)
+
+    NodeTestHelper.stop_listener(peer, :quic)
+
+    assert NodeTestHelper.wait_until(fn -> runners_on(node()) != [] end, 30_000),
+           "the runner never reached this controller; it printed:\n" <>
+             NodeTestHelper.printed(port)
+
+    assert NodeTestHelper.wait_until(fn -> overwatch_node(op) == node() end, 30_000),
+           "the relay never moved to this controller: #{inspect(overwatch_node(op))}, " <>
+             "the peer still holds runners #{inspect(runners_on(peer))}, groups " <>
+             inspect(NodeTestHelper.group_views(@temp_namespace, @test_store_input_factory))
+
+    assert NodeTestHelper.wait_until(fn -> state_has?(op, "before_move") end, 15_000),
+           "the moved relay lost its state: #{inspect(cell_state(op))}"
+
+    NodeTestHelper.stop_peer_node(peer_pid, peer)
+  end
+
+  defp quic_address(node),
+    do: PortPilot.quic_dial_address(:erpc.call(node, Config, :get, [:quic_listen_address]))
+
+  defp runners_on(node), do: :erpc.call(node, FleetManager, :active_runners, [@temp_namespace])
+
   defp send_trade(op, text), do: StepsResumeHarness.send_turn(@temp_namespace, op, text, "trades")
 
   defp overwatch_node(op) do
@@ -493,7 +565,11 @@ defmodule FlezhaTest.RunnerLossHandover do
 
     observe = fn ->
       with {:ok, _json, seq} = read <-
-             RelayManager.get_cell_state(namespace, op, %{tasklet: elem(cell_id, 1)}),
+             :erpc.call(node, RelayManager, :get_cell_state, [
+               namespace,
+               op,
+               %{tasklet: elem(cell_id, 1)}
+             ]),
            {:ok, writer} <- :erpc.call(node, Flezha.State.WriterRegistry, :lookup, [cell_id]) do
         {read, :erpc.call(node, Flezha.State.WalWriter, :last_persisted_seq, [writer]), seq}
       end

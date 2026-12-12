@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Once, OnceLock};
 use std::{fmt, io};
 
-use crate::env::{connect_raw, env_parse_positive, env_raw};
+use crate::env::{connect_raw, env_parse_positive, env_raw, parse_bool};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TransportType {
@@ -51,29 +51,13 @@ pub fn would_overflow_write_buffer(buffered: usize, incoming: usize, cap: usize)
     buffered != 0 && buffered + incoming > cap
 }
 
-/// What a process that selects QUIC states, once.
-pub const QUIC_EXPERIMENTAL_NOTICE: &str = "the QUIC transport is experimental: its \
-settings and behaviour may change drastically or it may be removed without a compatibility \
-break. See docs/public/publishing/maturity.md#quic";
-
-static QUIC_NOTICES: AtomicU64 = AtomicU64::new(0);
-
 pub fn get_transport_type() -> TransportType {
     transport_type(connect_raw("FLEZHA_TRANSPORT").as_deref())
 }
 
-/// Consulted on every connection attempt, so the notice is guarded: once it
-/// has been said, a QUIC answer costs one atomic load.
 fn transport_type(raw: Option<&str>) -> TransportType {
     match raw {
-        Some("quic") => {
-            static ANNOUNCED: Once = Once::new();
-            ANNOUNCED.call_once(|| {
-                QUIC_NOTICES.fetch_add(1, Ordering::Relaxed);
-                crate::notice!(Warn, "{QUIC_EXPERIMENTAL_NOTICE}");
-            });
-            TransportType::Quic
-        }
+        Some("quic") => TransportType::Quic,
         _ => TransportType::Uds,
     }
 }
@@ -196,19 +180,30 @@ impl fmt::Display for QuicListError {
     }
 }
 
+/// One address an entry resolved to, and the entry's host part, which is the
+/// name the controller's certificate is checked against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub addr: SocketAddr,
+    pub name: String,
+}
+
 /// Every address `entries` resolve to on THIS attempt, deduplicated, plus the
 /// entries that failed to resolve — one failed candidate each, named with
 /// its error, never a fatal error. A name may resolve to several addresses;
 /// the flattened set is what one attempt walks.
-pub fn resolve_entries(entries: &[QuicEntry]) -> (Vec<SocketAddr>, Vec<String>) {
-    let mut resolved: Vec<SocketAddr> = Vec::new();
+pub fn resolve_entries(entries: &[QuicEntry]) -> (Vec<Candidate>, Vec<String>) {
+    let mut resolved: Vec<Candidate> = Vec::new();
     let mut unresolved: Vec<String> = Vec::new();
     for entry in entries {
         match entry.resolve() {
             Ok(addrs) => {
                 for addr in addrs {
-                    if !resolved.contains(&addr) {
-                        resolved.push(addr);
+                    if !resolved.iter().any(|c| c.addr == addr) {
+                        resolved.push(Candidate {
+                            addr,
+                            name: entry.host.clone(),
+                        });
                     }
                 }
             }
@@ -260,8 +255,35 @@ fn parse_quic_addresses(
     Ok(entries)
 }
 
-pub fn ca_cert_path() -> String {
-    connect_raw("FLEZHA_CA_CERT_PATH").unwrap_or_else(|| "storage/app/certs/ca.pem".to_string())
+/// What a runner with `FLEZHA_TRANSPORT_AUTH=off` says, once per start.
+pub const AUTH_OFF_NOTICE: &str = "FLEZHA_TRANSPORT_AUTH=off: this runner does not check \
+who signed the controller's certificate. The connection is still encrypted, but any host \
+that answers at a listed address is taken for the controller.";
+
+static AUTH_OFF_NOTICES: AtomicU64 = AtomicU64::new(0);
+
+/// The trust anchor a QUIC runner checks the controller against, or `None`
+/// when `FLEZHA_TRANSPORT_AUTH` switches the check off: the one switch the
+/// controller reads for the same posture. Consulted on every connection
+/// attempt, so the warning is guarded: once it has been said, an answer costs
+/// one atomic load.
+pub fn controller_trust_anchor() -> Option<String> {
+    trust_anchor(connect_raw("FLEZHA_TRANSPORT_AUTH").as_deref())
+}
+
+fn trust_anchor(auth: Option<&str>) -> Option<String> {
+    if auth.and_then(parse_bool) != Some(false) {
+        return Some(
+            connect_raw("FLEZHA_CA_CERT_PATH")
+                .unwrap_or_else(|| "storage/app/certs/ca.pem".to_string()),
+        );
+    }
+    static WARNED: Once = Once::new();
+    WARNED.call_once(|| {
+        AUTH_OFF_NOTICES.fetch_add(1, Ordering::Relaxed);
+        crate::notice!(Warn, "{AUTH_OFF_NOTICE}");
+    });
+    None
 }
 
 /// Client certificate presented to a QUIC server that requires peer
@@ -285,18 +307,16 @@ mod tests {
     // The notice goes to standard error, which libtest captures without
     // exposing, so the count it keeps beside the line is what is asserted.
     #[test]
-    fn quic_is_announced_once_however_often_it_is_selected_and_uds_never() {
-        for _ in 0..3 {
-            assert_eq!(transport_type(Some("uds")), TransportType::Uds);
-            assert_eq!(transport_type(None), TransportType::Uds);
+    fn switching_controller_checks_off_warns_once_however_often_it_is_read() {
+        for auth in [None, Some("on"), Some("not a flag")] {
+            assert!(trust_anchor(auth).is_some(), "{auth:?} keeps the check");
         }
-        assert_eq!(QUIC_NOTICES.load(Ordering::Relaxed), 0);
+        assert_eq!(AUTH_OFF_NOTICES.load(Ordering::Relaxed), 0);
 
-        for _ in 0..3 {
-            assert_eq!(transport_type(Some("quic")), TransportType::Quic);
+        for auth in ["off", "false", "0"] {
+            assert_eq!(trust_anchor(Some(auth)), None);
         }
-        assert_eq!(QUIC_NOTICES.load(Ordering::Relaxed), 1);
-        assert!(QUIC_EXPERIMENTAL_NOTICE.contains("docs/public/publishing/maturity.md#quic"));
+        assert_eq!(AUTH_OFF_NOTICES.load(Ordering::Relaxed), 1);
     }
 
     // The shared count rule is what the byte knobs take, tested where it is

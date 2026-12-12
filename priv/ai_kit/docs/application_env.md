@@ -22,8 +22,6 @@ setting has one layer: there is no per-class map over a class's own value.
 ## Transport and TLS
 
 - `:transports`: Derived from `:transport`, so `[:uds]` when nothing is set.
-- `:quic_listen_address`: QUIC is [experimental: quic](../publishing/maturity.md#quic).
-- `:quic_client_ca_path`: QUIC is [experimental: quic](../publishing/maturity.md#quic).
 - `:concurrent_channel_count`: `0` when nothing sets it.
 - `:send_gate_hold_ms`: How long a sender held on a stream's raised send gate waits for the driver to report the buffer drained. **The gate's own lost-wake fallback**, the counterpart of [`FLEZHA_CREDIT_PARK_INTERVAL_MS`](runner_environment.md): the release arrives on the crossing, and this bounds only a drain report that never came. Running out returns `{:error, :send_buffer_full}` to the caller with the frame still unsent — nothing was discarded on the way, so it is the caller's decision, not a loss.
 

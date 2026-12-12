@@ -197,8 +197,8 @@ def main():
     tables = {}
     for name, columns in (("entries", ENTRY_COLUMNS), ("tier", TIER_COLUMNS)):
         found = record_table.rows(lines, columns)
-        if not found:
-            failures.append(f"{RECORD}: no {name} table with rows under a header spelling "
+        if found is None:
+            failures.append(f"{RECORD}: no {name} table under a header spelling "
                             f"| {' | '.join(columns)} |")
         tables[name] = found or []
 

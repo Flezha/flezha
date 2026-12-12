@@ -23,6 +23,7 @@ use rustler::LocalPid;
 
 use super::{
     DriverReady, Ended, Pass, ReadBuf, ServerCommand, StreamState, Streams, Transport, Written,
+    READ_CHUNK,
 };
 use crate::driver_msg::{send_connection_msg, send_refused_msg, send_stream_msg};
 use crate::driver_stats::DriverStats;
@@ -229,28 +230,48 @@ impl Quic {
         pass: &mut Pass,
     ) -> Option<ConnectionHandle> {
         match event {
-            Event::Stream(StreamEvent::Opened { dir: Dir::Bi }) => {
-                for accepted in self.accept_streams(ch, streams) {
-                    pass.readable.push(accepted);
-                }
-            }
-            Event::Stream(StreamEvent::Readable { id }) => {
-                if let Some(nif_id) = self.nif_id_of(ch, id) {
-                    pass.readable.push(nif_id);
-                }
-            }
-            Event::Stream(StreamEvent::Writable { id }) => {
-                if let Some(nif_id) = self.nif_id_of(ch, id) {
-                    pass.writable.push(nif_id);
-                }
-            }
+            Event::Stream(event) => self.handle_stream(ch, event, streams, pass),
             Event::ConnectionLost { reason } => {
                 self.connection_lost(ch, reason, pass);
                 return Some(ch);
             }
-            _ => {}
+            // The handshake's own events; a runner sends no datagrams.
+            Event::HandshakeDataReady
+            | Event::Connected
+            | Event::DatagramReceived
+            | Event::DatagramsUnblocked => {}
         }
         None
+    }
+
+    /// One stream event, with an arm for every one quinn reports.
+    fn handle_stream(
+        &mut self,
+        ch: ConnectionHandle,
+        event: StreamEvent,
+        streams: &mut Streams<QuicWire>,
+        pass: &mut Pass,
+    ) {
+        match event {
+            StreamEvent::Opened { dir: Dir::Bi } => {
+                for accepted in self.accept_streams(ch, streams) {
+                    pass.readable.push(accepted);
+                }
+            }
+            StreamEvent::Readable { id } => pass.readable.extend(self.nif_id_of(ch, id)),
+            StreamEvent::Writable { id } => pass.writable.extend(self.nif_id_of(ch, id)),
+            // The runner reads nothing more of this stream, so nothing more is
+            // written to it either.
+            StreamEvent::Stopped { id, .. } => pass.closed.extend(
+                self.nif_id_of(ch, id)
+                    .map(|nif_id| (nif_id, CloseReason::StreamStopped)),
+            ),
+            // A runner opens no one-way stream; a finished send half and a new
+            // stream credit need nothing of the driver.
+            StreamEvent::Opened { dir: Dir::Uni }
+            | StreamEvent::Finished { .. }
+            | StreamEvent::Available { .. } => {}
+        }
     }
 
     fn nif_id_of(&self, ch: ConnectionHandle, id: StreamId) -> Option<u64> {
@@ -430,7 +451,7 @@ impl Transport for Quic {
             // computed the backpressure, so the gate is raised on its word
             // rather than on a byte count saying the same thing.
             Err(quinn_proto::WriteError::Blocked) => Ok(Written::Blocked),
-            Err(_) => Err(CloseReason::WriteError),
+            Err(e) => Err(CloseReason::from(&e)),
         }
     }
 
@@ -502,8 +523,10 @@ fn peer_leaf_der(connection: &quinn_proto::Connection) -> Option<Vec<u8>> {
     chain.first().map(|leaf| leaf.as_ref().to_vec())
 }
 
-/// Everything readable on a stream right now, into the loop's read buffer, and
-/// the reason the wire gives for ending it.
+/// Up to one [`READ_CHUNK`] of a stream into the loop's read buffer, and the
+/// reason the wire gives for ending it. What is left stays in quinn, inside the
+/// stream's flow-control window, so a peer writing faster than the loop frames
+/// is slowed by the protocol rather than by this buffer.
 ///
 /// `Ok(None)` from `Chunks::next` is the peer's FIN with every byte read, and
 /// `Err(Blocked)` is "nothing more right now" — the two say different things
@@ -524,9 +547,13 @@ fn read_chunks(
         }
     };
     let mut closed = None;
-    loop {
-        match chunks.next(usize::MAX) {
-            Ok(Some(chunk)) => into.append(&chunk.bytes),
+    let mut room = READ_CHUNK;
+    while room > 0 {
+        match chunks.next(room) {
+            Ok(Some(chunk)) => {
+                room -= chunk.bytes.len();
+                into.append(&chunk.bytes);
+            }
             Ok(None) => {
                 closed = Some(CloseReason::ConnectionClosed);
                 break;

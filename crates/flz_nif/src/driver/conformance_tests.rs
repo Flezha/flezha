@@ -232,6 +232,7 @@ conformance!(
     a_peer_ending_the_stream_reads_the_same,
     bytes_the_peer_sent_are_framed,
     a_body_that_does_not_decode_is_malformed_frame,
+    a_read_takes_at_most_one_chunk,
 );
 
 /// The `SendFrame` arm: the frame is built once by the loop, the wire takes it
@@ -443,6 +444,42 @@ fn a_body_that_does_not_decode_is_malformed_frame<W: Wire>(wire: &mut W) {
     assert_eq!(refused.close_reason(), CloseReason::MalformedFrame);
 }
 
+/// The read contract: one call takes at most one chunk however much the peer
+/// has sent, so the loop's buffer never holds more than that, and the rest is
+/// taken by the calls after it.
+fn a_read_takes_at_most_one_chunk<W: Wire>(wire: &mut W) {
+    // More than one chunk, inside one QUIC stream's window.
+    let sent = READ_CHUNK + READ_CHUNK / 2;
+    wire.peer_writes(&vec![7u8; sent]);
+    for _ in 0..50 {
+        wire.carry();
+    }
+
+    let mut buf = ReadBuf::new();
+    let mut calls = 0;
+    let mut taken = 0;
+    while taken < sent && calls < 200 {
+        assert_eq!(
+            read_once(wire, &mut buf),
+            None,
+            "a live stream reports no close"
+        );
+        let took = buf.taken().len();
+        assert!(
+            took <= READ_CHUNK,
+            "one read took {took} bytes, over one chunk"
+        );
+        taken += took;
+        calls += 1;
+        wire.carry();
+    }
+    assert_eq!(taken, sent, "every byte the peer sent is read");
+    assert!(
+        calls >= 2,
+        "more than one chunk was waiting, so more than one call took it"
+    );
+}
+
 /// What the peer sent, read the way the loop reads it until `len` bytes came.
 fn take_from_peer<W: Wire>(wire: &mut W, len: usize) -> Vec<u8> {
     let mut buf = ReadBuf::new();
@@ -457,4 +494,23 @@ fn take_from_peer<W: Wire>(wire: &mut W, len: usize) -> Vec<u8> {
         wire.carry();
     }
     taken
+}
+
+// --- QUIC only ----------------------------------------------------------------
+
+/// A runner that stops reading a stream ends it on the controller's side with
+/// the declared reason, so the stream is released rather than written to until
+/// the connection dies. A UDS peer cannot stop one direction alone.
+#[test]
+fn a_peer_that_stops_reading_ends_the_stream_as_stream_stopped() {
+    let mut wire = QuicFixture::new(9);
+    wire.pair
+        .client
+        .recv_stream(wire.qstream_id)
+        .stop(quinn_proto::VarInt::from_u32(0))
+        .expect("the peer stops reading");
+    wire.carry();
+
+    let pass = wire.transport.pass(&mut Streams::new());
+    assert_eq!(pass.closed, [(9, CloseReason::StreamStopped)]);
 }

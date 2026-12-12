@@ -13,6 +13,7 @@ defmodule FlezhaTest.System.ConnectDiscoveryE2ETest do
 
   use FlezhaTest.SystemCase, capability: :connect_discovery
 
+  alias Flezha.Config
   alias Flezha.Runner.FleetManager
   alias Flezha.Service.PortPilot
   alias Flezha.Socket.Support
@@ -100,8 +101,7 @@ defmodule FlezhaTest.System.ConnectDiscoveryE2ETest do
       @describetag transport: :quic
 
       test "an entry that does not resolve does not mask a healthy one", ctx do
-        listen = Application.get_env(:flezha, :quic_listen_address, "0.0.0.0:4433")
-        healthy = String.replace(listen, "0.0.0.0", "127.0.0.1")
+        healthy = PortPilot.quic_dial_address(Config.get(:quic_listen_address))
 
         id =
           NodeTestHelper.start_runner(ctx.namespace,

@@ -26,7 +26,7 @@ pub unsafe extern "C" fn flz_core_start(ctx: *mut FlzContext, namespace: *const 
 /// [`flz_core_start`], with the connection settings handed over as a JSON
 /// object instead of read from the environment: `socket_files_path`,
 /// `transport`, `quic_addresses`, `ca_cert_path`, `quic_client_cert`,
-/// `quic_client_key` and `namespace_secret`, each a string standing in for
+/// `quic_client_key`, `transport_auth` and `namespace_secret`, each a string standing in for
 /// its `FLEZHA_*` variable. A key left out resolves as `flz_core_start`
 /// resolves it. An unknown key or a value that is not a string is refused
 /// before anything connects. The process environment is never written.

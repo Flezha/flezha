@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The QUIC transport is stable: it no longer carries a maturity label, and neither the
+  controller nor a runner announces it at start.
+- A runner checks the controller's certificate against the name or address it dialled, where
+  it used to check every controller against `localhost`. The controller's generated
+  certificate names `localhost`, `127.0.0.1`, `::1` and the host's own name; a certificate of
+  your own must name every address in the runners' `FLEZHA_QUIC_ADDRESSES`.
+- A runner whose list names a controller that does not answer no longer waits out its idle
+  timeout on it: one connection attempt shares `FLEZHA_CONTROL_ACK_TIMEOUT_MS` among the
+  addresses it tries, so it reaches the next one in time to start.
+- A controller whose listener stops lets go of the runners it held at once, so their relays
+  move to the controller they reconnect to after `FLEZHA_GROUP_WITHDRAW_GRACE_MS`, rather than
+  after their liveness runs out.
+
+### Added
+
+- `FLEZHA_TRANSPORT_AUTH=off` on a runner switches its check of the controller off, as it
+  does on the controller; the runner warns once per start.
+- `deploy/dist-tls/make-certs.sh client` makes a runner's client certificate, naming its
+  namespace with `--namespace`. The authority's name now follows its folder.
+
+### Fixed
+
+- A QUIC stream the controller resets or stops reading reaches the runner as that, not as a
+  clean end, and a writer waiting on it is answered at once.
+- A fast QUIC writer no longer grows the controller's read buffer past one chunk, and two
+  stalled streams no longer take the flow-control credit every other stream of the
+  connection needs.
+
 ## 0.1.1 (2026-11-04)
 
 ### Changed

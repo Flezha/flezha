@@ -1,4 +1,3 @@
-use std::net::SocketAddr;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -11,7 +10,7 @@ use flz_transport::env::env_ms;
 use flz_transport::errors::FlezhaError;
 use flz_transport::service::payloader;
 use flz_transport::transport::config::{
-    self as transport_config, get_transport_type, TransportType,
+    self as transport_config, get_transport_type, Candidate, TransportType,
 };
 use flz_transport::transport::liveness::{self, ConnectAnswered, ControlLiveness, ReadAction};
 use flz_transport::transport::quic::QuicClient;
@@ -33,7 +32,7 @@ use crate::runner::{ClientResponseMessage, Owed, RunnerMessage};
 use crate::util::nonce_suffix;
 
 /// The QUIC address this process last connected through.
-static LAST_GOOD_QUIC: LastGood<SocketAddr> = LastGood::new();
+static LAST_GOOD_QUIC: LastGood<Candidate> = LastGood::new();
 
 /// Control sessions that failed since the last one the controller admitted.
 ///
@@ -260,21 +259,25 @@ fn try_open_quic(
     itx: Option<Sender<ClientResponseMessage>>,
     otx: Arc<Mutex<Sender<RunnerMessage>>>,
 ) -> Result<ControlConn, Error> {
-    let ca_cert_path = transport_config::ca_cert_path();
+    let trust = transport_config::controller_trust_anchor();
     let (candidates, unresolved) = quic_candidates()?;
 
+    // The attempt answers within the first-frame deadline however many of its
+    // candidates are down, so each gets an equal share of it to handshake in.
+    let within = liveness::control_ack_timeout() / candidates.len().max(1) as u32;
     let mut failures = unresolved;
-    for addr in candidates {
+    for candidate in candidates {
         // A control stream this candidate cannot open is this candidate
         // failing, not the attempt failing — the next one still gets its turn,
         // and only a candidate that carried a control stream is remembered.
-        let dialled = QuicClient::connect(addr, &ca_cert_path)
-            .map(Arc::new)
-            .and_then(|client| client.open_bidi_stream().map(|stream| (client, stream)));
+        let dialled =
+            QuicClient::connect(candidate.addr, &candidate.name, trust.as_deref(), within)
+                .map(Arc::new)
+                .and_then(|client| client.open_bidi_stream().map(|stream| (client, stream)));
 
         match dialled {
             Ok((client, control_stream)) => {
-                LAST_GOOD_QUIC.note(addr);
+                LAST_GOOD_QUIC.note(candidate);
 
                 let stream_box = Arc::new(FlezhaStream::Quic(control_stream));
                 let (answered, stream) = sock_conn(namespace, declared, stream_box, itx, otx);
@@ -283,7 +286,7 @@ fn try_open_quic(
             }
             // Every failure names the address it was dialled against — a
             // failure that names no address cannot be acted on.
-            Err(e) => failures.push(format!("{}: {}", addr, e)),
+            Err(e) => failures.push(format!("{}: {}", candidate.addr, e)),
         }
     }
 
@@ -294,7 +297,7 @@ fn try_open_quic(
 
 /// Every address the list resolves to on THIS attempt, last-good first, plus
 /// the entries that failed to resolve.
-fn quic_candidates() -> Result<(Vec<SocketAddr>, Vec<String>), Error> {
+fn quic_candidates() -> Result<(Vec<Candidate>, Vec<String>), Error> {
     let entries = transport_config::quic_addresses()?;
     let (resolved, unresolved) = transport_config::resolve_entries(&entries);
     if resolved.is_empty() {

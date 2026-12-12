@@ -16,6 +16,7 @@
 # Variables the connect path reads.
 variable  FLEZHA_SOCKET_FILES_PATH
 variable  FLEZHA_QUIC_ADDRESSES
+variable  FLEZHA_TRANSPORT_AUTH
 variable  FLEZHA_SOCKET_DIR_GROUP
 variable  XDG_RUNTIME_DIR
 

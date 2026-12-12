@@ -14,9 +14,11 @@ What each variable does is below; the type and default of every one is in
 - `FLEZHA_RUNNER_ID_PATH`: The durable stable identity; an unwritable path degrades silently to a fresh per-boot id, never a refusal.
 - `FLEZHA_MAILBOX_CAPACITY`: The per-Cell mailbox bound for a Tasklet that declares none, in every SDK: the core reads it when a class registers (the Elixir SDK resolves it from its own configuration and hands the value over). A Tasklet that overrides `mailbox_capacity()` wins over it. The range is `1..1_048_576`.
 - `FLEZHA_SOCKET_FILES_PATH`: Read through the `flz_transport` path helper, which every SDK reaches. Default: resolved by the [socket-directory ladder](files_and_sockets.md#the-socket-directory-ladder).
-- `FLEZHA_TRANSPORT`: `uds` or `quic`, which is [experimental: quic](../publishing/maturity.md#quic).
-- `FLEZHA_QUIC_ADDRESSES`: A comma list of controller endpoints, each a name or a literal with an optional port (default `4433`), re-resolved on **every** attempt. `FLEZHA_QUIC_ADDRESS` is not honoured and, set alone, refuses startup naming this one; [experimental: quic](../publishing/maturity.md#quic).
-- `FLEZHA_QUIC_CLIENT_CERT` / `FLEZHA_QUIC_CLIENT_KEY`: The client pair presented to a QUIC server that requires peer authentication; [experimental: quic](../publishing/maturity.md#quic).
+- `FLEZHA_TRANSPORT`: `uds` or `quic`.
+- `FLEZHA_QUIC_ADDRESSES`: A comma list of controller endpoints, each a name or a literal with an optional port (default `4433`), re-resolved on **every** attempt. `FLEZHA_QUIC_ADDRESS` is not honoured and, set alone, refuses startup naming this one.
+- `FLEZHA_QUIC_CLIENT_CERT` / `FLEZHA_QUIC_CLIENT_KEY`: The client pair presented to a QUIC server that requires peer authentication.
+- `FLEZHA_CA_CERT_PATH`: The authority a QUIC runner checks the controller's certificate against, under the name or address it dialled.
+- `FLEZHA_TRANSPORT_AUTH`: `off` switches the runner's check of the controller off, the same switch the controller reads for its check of runners. The connection stays encrypted and the controller must still sign its handshake with its certificate's key, but any certificate is taken, so a host that answers at a listed address is taken for the controller. The runner then needs no authority file, presents a client certificate only when its pair is on disk, and warns once per start. Use it on a network you trust, or to try QUIC before you have certificates.
 - `FLEZHA_MAX_FRAME_BYTES`: Pre-auth frame-length limit enforced by both frame parsers, cached on first read. Default: `67108864` (64 MiB).
 - `FLEZHA_EFFECT_MAX_BYTES`: The largest encoded result `ctx.effect` keeps; a larger one is refused `effect.too_large` ([recorded effects](../topics/core/effectively_once.md#recorded-effects)). Default: `4194304` (4 MiB).
 - `FLEZHA_MAX_WRITE_BUFFER_BYTES`: Per-stream send-buffer cap. A sender that honours the send gate never reaches it; what it refuses is answered to the caller, never discarded. Default: `8388608` (8 MiB).
@@ -93,6 +95,7 @@ What each variable does is below; the type and default of every one is in
 | `FLEZHA_SOCKET_FILES_PATH` | path | derived per run |
 | `FLEZHA_STEPS_ACK_TIMEOUT_MS` | ms | `30000` |
 | `FLEZHA_TRANSPORT` | one of `uds`, `quic` | `uds` |
+| `FLEZHA_TRANSPORT_AUTH` | bool | `true` |
 | `FLEZHA_WORKER_POOL_MAX` | positive_int | unset |
 | `FLEZHA_WORKER_POOL_SIZE` | positive_int | unset |
 | `FLEZHA_YJIT` | bool | `false` |

@@ -21,6 +21,13 @@ defmodule Flezha.Service.PortPilot do
   end
 
   @doc """
+  The address a runner on this host dials a QUIC listener bound to `listen_address`
+  at: a runner cannot dial `0.0.0.0`, so the wildcard reads as the loopback.
+  """
+  def quic_dial_address(listen_address),
+    do: String.replace(listen_address, "0.0.0.0", "127.0.0.1")
+
+  @doc """
   Spawn `command` as a port with the runner's transport environment.
 
   `:env` adds environment entries; `:port_opts` adds `Port.open/2` options
@@ -37,9 +44,7 @@ defmodule Flezha.Service.PortPilot do
 
     ca_cert_path = Config.get(:ca_cert_path)
 
-    quic_address = Config.get(:quic_listen_address)
-    # Convert 0.0.0.0 to 127.0.0.1 for the SDK (client can't connect to 0.0.0.0)
-    client_address = String.replace(quic_address, "0.0.0.0", "127.0.0.1")
+    client_address = quic_dial_address(Config.get(:quic_listen_address))
 
     base_env = [
       {var(:socket_files_path), String.to_charlist(socket_files_path)},

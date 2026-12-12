@@ -23,6 +23,7 @@ defmodule FlezhaTest.Helper.NodeTestHelper do
   alias Flezha.Service.PortPilot
   alias Flezha.Service.RelayManager
   alias Flezha.Transport.LivenessCounters
+  alias Flezha.Transport.Server
   alias Flezha.Transport.Stream
 
   @doc """
@@ -48,7 +49,12 @@ defmodule FlezhaTest.Helper.NodeTestHelper do
   # exclusively. `start_peer_node/2` gives a peer its own of each, and
   # `owned_resources/0` is what a co-location scenario asserts is disjoint —
   # so a resource added here is covered without touching the scenario.
-  @owned_resources [:socket_files_path, :state_root, :process_hub_registry_root]
+  @owned_resources [
+    :socket_files_path,
+    :state_root,
+    :process_hub_registry_root,
+    :quic_listen_address
+  ]
 
   @doc "The `:flezha` env keys naming a resource one controller owns alone."
   @spec owned_resources() :: [atom()]
@@ -216,8 +222,6 @@ defmodule FlezhaTest.Helper.NodeTestHelper do
         env: :test,
         testnet_enabled: false,
         relay_history: history,
-        # Peer nodes only need UDS transport (avoids QUIC port conflicts).
-        transports: [:uds],
         # The peer must not re-run the host's boot hooks. `:post_hooks` blocks
         # `Application.start/2` until both `:external_processes` runners have
         # connected, which is what makes a busy machine miss the boot budget;
@@ -518,7 +522,7 @@ defmodule FlezhaTest.Helper.NodeTestHelper do
   (`:erlang.port_info(port, :os_pid)`) to `kill -KILL` it.
   """
   def start_runner_port(namespace \\ "test_temp_namespace", opts \\ []) do
-    transport = Keyword.get(opts, :transport, :uds)
+    transport = Keyword.get_lazy(opts, :transport, &spawn_transport/0)
     runtime = Keyword.get(opts, :runtime, spawn_runtime())
     command = PortPilot.launch_command(runtime, :test, namespace)
     connect_timeout = Keyword.get(opts, :connect_timeout, manifest(runtime)["connect_timeout_ms"])
@@ -533,8 +537,8 @@ defmodule FlezhaTest.Helper.NodeTestHelper do
       end)
 
     runner_id ||
-      raise "temporary test runner not connected; it printed:\n" <>
-              read_port(port, fn _ -> false end, 100)
+      raise "temporary #{runtime} test runner over #{transport} not connected; it printed:\n" <>
+              printed(port)
 
     {port, runner_id}
   end
@@ -680,6 +684,14 @@ defmodule FlezhaTest.Helper.NodeTestHelper do
 
   @doc "The runtime `start_runner_port/2` spawns when the caller names none."
   def spawn_runtime, do: Process.get(@runtime_key, @reference_runtime)
+
+  @transport_key {__MODULE__, :spawn_transport}
+
+  @doc "Scope `transport` to the calling process, as `put_spawn_runtime/1` does."
+  def put_spawn_transport(transport), do: Process.put(@transport_key, transport)
+
+  @doc "The transport `start_runner_port/2` takes when the caller names none."
+  def spawn_transport, do: Process.get(@transport_key, :uds)
 
   @doc """
   The runtime this run exercises: `FLEZHA_E2E_RUNTIME` (default `rust`). An
@@ -832,6 +844,27 @@ defmodule FlezhaTest.Helper.NodeTestHelper do
         after
           remaining -> seen
         end
+    end
+  end
+
+  @doc "What a runner has printed so far, without waiting for more."
+  @spec printed(port()) :: String.t()
+  def printed(port), do: read_port(port, fn _ -> false end, 100)
+
+  @doc """
+  Stop `node`'s listener for `transport` while the node stays up, as a
+  listener that crashed or was taken down leaves it. `start_listener/2` brings
+  it back.
+  """
+  def stop_listener(node, transport),
+    do:
+      :ok =
+        :erpc.call(node, Supervisor, :terminate_child, [Flezha.Supervisor, {Server, transport}])
+
+  def start_listener(node, transport) do
+    case :erpc.call(node, Supervisor, :restart_child, [Flezha.Supervisor, {Server, transport}]) do
+      {:ok, _} -> :ok
+      {:error, :running} -> :ok
     end
   end
 

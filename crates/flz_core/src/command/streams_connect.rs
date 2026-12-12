@@ -284,7 +284,13 @@ mod tests {
     /// A runner dialled at `peer`, ready to be handed a `ConnectSocket`.
     fn runner_on(peer: &SocketPeer) -> (RunnerNode, Arc<QuicClient>) {
         let client = Arc::new(
-            QuicClient::connect(peer.addr(), &cert_path("ca.pem")).expect("the peer answers"),
+            QuicClient::connect(
+                peer.addr(),
+                "localhost",
+                Some(&cert_path("ca.pem")),
+                Duration::from_secs(10),
+            )
+            .expect("the peer answers"),
         );
         let mut runner = RunnerNode::new("connect_test".to_string());
         runner.set_quic_client(Some(Arc::clone(&client)));
@@ -316,8 +322,8 @@ mod tests {
         let mut peer = SocketPeer::listening(128);
         let (mut runner, client) = runner_on(&peer);
 
-        // The driver drops every stream's chunk channel as it exits, so a
-        // stream opened before the close reads end-of-stream once the driver
+        // The driver ends every stream with the connection's loss as it exits,
+        // so a stream opened before the close reads that loss once the driver
         // is gone. That is the wait, without opening streams to find out.
         let mut probe =
             FlezhaStream::Quic(client.open_bidi_stream().expect("the connection is live"));
@@ -325,10 +331,12 @@ mod tests {
             .set_read_timeout(Some(Duration::from_secs(5)))
             .expect("arm the probe deadline");
         peer.vanish();
-        assert_eq!(
-            probe.read(&mut [0u8; 1]).expect("the probe reads"),
-            0,
-            "the client's driver thread must have exited"
+        let lost = probe
+            .read(&mut [0u8; 1])
+            .expect_err("the probe reads the loss");
+        assert!(
+            lost.to_string().starts_with("connection_lost: "),
+            "the client's driver thread must have exited: {lost}"
         );
 
         let refusal = connect_quic(&ConnectSocket { sockets_count: 4 }, &mut runner)

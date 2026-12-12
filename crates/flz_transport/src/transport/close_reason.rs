@@ -15,6 +15,9 @@ pub enum CloseReason {
     ConnectionClosed,
     /// The peer reset the stream. QUIC only: a UDS peer has no way to say it.
     StreamReset,
+    /// The peer stopped reading the stream, so nothing written to it arrives.
+    /// QUIC only: a UDS peer that stops reading closes the whole socket.
+    StreamStopped,
     /// A read failed. Every transport produces it.
     ReadError,
     /// A write failed. Every transport produces it.
@@ -48,6 +51,7 @@ impl fmt::Display for CloseReason {
         match self {
             CloseReason::ConnectionClosed => f.write_str("connection_closed"),
             CloseReason::StreamReset => f.write_str("stream_reset"),
+            CloseReason::StreamStopped => f.write_str("stream_stopped"),
             CloseReason::ReadError => f.write_str("read_error"),
             CloseReason::WriteError => f.write_str("write_error"),
             CloseReason::FrameTooLarge => f.write_str("frame_too_large"),
@@ -57,11 +61,42 @@ impl fmt::Display for CloseReason {
     }
 }
 
+impl From<&quinn_proto::WriteError> for CloseReason {
+    /// How a failed QUIC write reads as a close, on the runner and in the driver.
+    fn from(e: &quinn_proto::WriteError) -> Self {
+        match e {
+            quinn_proto::WriteError::Stopped(_) => CloseReason::StreamStopped,
+            quinn_proto::WriteError::Blocked | quinn_proto::WriteError::ClosedStream => {
+                CloseReason::WriteError
+            }
+        }
+    }
+}
+
+impl std::error::Error for CloseReason {}
+
+impl From<CloseReason> for io::Error {
+    /// The error a stream's reader or writer is answered with: it carries the
+    /// reason, so the error reads as the same word in a log.
+    fn from(reason: CloseReason) -> io::Error {
+        let kind = match reason {
+            CloseReason::ConnectionClosed => io::ErrorKind::UnexpectedEof,
+            CloseReason::StreamReset | CloseReason::ConnectionLost(_) => {
+                io::ErrorKind::ConnectionReset
+            }
+            CloseReason::StreamStopped | CloseReason::WriteError => io::ErrorKind::BrokenPipe,
+            CloseReason::FrameTooLarge | CloseReason::MalformedFrame => io::ErrorKind::InvalidData,
+            CloseReason::ReadError => io::ErrorKind::Other,
+        };
+        io::Error::new(kind, reason)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Every reason is declared once and rendered once, including the two only one
+    /// Every reason is declared once and rendered once, including the three only one
     /// wire can produce. A word written as a literal at the site that produces it
     /// is what this set exists to prevent.
     #[test]
@@ -69,6 +104,7 @@ mod tests {
         let rendered: Vec<String> = [
             CloseReason::ConnectionClosed,
             CloseReason::StreamReset,
+            CloseReason::StreamStopped,
             CloseReason::ReadError,
             CloseReason::WriteError,
             CloseReason::FrameTooLarge,
@@ -84,6 +120,7 @@ mod tests {
             [
                 "connection_closed",
                 "stream_reset",
+                "stream_stopped",
                 "read_error",
                 "write_error",
                 "frame_too_large",
@@ -91,5 +128,22 @@ mod tests {
                 "connection_lost: aborted by peer",
             ]
         );
+    }
+
+    /// A reader or writer told of a close is told the declared word, under the
+    /// kind a byte-stream caller already answers.
+    #[test]
+    fn a_close_survives_the_error_it_is_answered_with() {
+        for (reason, kind) in [
+            (CloseReason::StreamReset, io::ErrorKind::ConnectionReset),
+            (CloseReason::StreamStopped, io::ErrorKind::BrokenPipe),
+            (
+                CloseReason::ConnectionLost("idle".into()),
+                io::ErrorKind::ConnectionReset,
+            ),
+        ] {
+            let e = io::Error::from(reason.clone());
+            assert_eq!((e.kind(), e.to_string()), (kind, reason.to_string()));
+        }
     }
 }

@@ -9,12 +9,16 @@ unprotected, and CLI callers present a verifiable identity; running without auth
 explicit opt-out. Where enforcement is configured, a runner proves its namespace with a credential
 that never expires, can be rotated with more than one live at a time, and closes its sessions when
 revoked, all managed through the operations surface.
-
 ## Requirements
-
 ### Requirement: Runner transport authenticates its peer
 
 The runner transport (QUIC and UDS) SHALL authenticate the connecting peer before accepting any control or data frame, and the authentication SHALL establish which namespace the peer is entitled to rather than only that the peer is admissible. The QUIC server SHALL verify a client certificate against a configured trust anchor and SHALL make that certificate available to the connect path, so the namespace it names can be read. The UDS control socket SHALL be created with owner-only permissions on a directory not world-writable, and because one socket serves every namespace, a UDS peer's namespace entitlement SHALL come from a presented credential rather than from the socket. A connection that fails authentication SHALL be refused and the refusal SHALL be observable.
+
+A QUIC runner SHALL check the controller's certificate against the name it dialled: the host
+name of a `FLEZHA_QUIC_ADDRESSES` entry that names a host, or the address of an entry that is a
+literal address. It SHALL NOT check against a fixed name. A certificate the controller generates
+SHALL carry `localhost`, `127.0.0.1`, `::1` and the host's own name as subject alternative names.
+A handshake refused on the name SHALL report the name that was dialled.
 
 The UDS access boundary MAY be widened to a single named group, and only so, by setting
 `FLEZHA_SOCKET_DIR_GROUP` to a group the controller's user belongs to: the socket directory is
@@ -35,6 +39,24 @@ world-writable.
 - **WHEN** a QUIC peer completes a handshake presenting a client certificate
 - **THEN** the connect path SHALL be able to read that certificate, so that the
   namespace it names is available before the connection is admitted
+
+#### Scenario: A controller certificate for its real name is accepted
+
+- **GIVEN** a controller whose server certificate carries only the name `ctrl-a.example`
+- **WHEN** a runner dials `ctrl-a.example`
+- **THEN** the handshake completes
+
+#### Scenario: A certificate for another name is refused
+
+- **GIVEN** a controller whose server certificate carries only the name `ctrl-a.example`
+- **WHEN** a runner reaches it by dialling `ctrl-b.example`
+- **THEN** the handshake is refused and the reported error names `ctrl-b.example`
+
+#### Scenario: The generated certificate serves the local setup
+
+- **WHEN** a runner dials a controller's generated certificate through `127.0.0.1`, through
+  `localhost`, or through the controller's host name
+- **THEN** the handshake completes in each case
 
 #### Scenario: UDS socket is not world-accessible
 
@@ -197,11 +219,40 @@ bootstrap token from its own standard input, never from an argument.
 The runner transport SHALL default to requiring peer authentication. Running without
 authentication SHALL require an explicit opt-out that logs a warning on every boot.
 
+`FLEZHA_TRANSPORT_AUTH=off` SHALL be the one opt-out on both ends of the wire. On the controller
+it stops asking runners for a certificate. On a QUIC runner it stops checking who signed the
+controller's certificate and stops reading `FLEZHA_CA_CERT_PATH`. The connection SHALL still be
+encrypted, and the runner SHALL still verify the handshake's signatures. A runner SHALL present a
+client certificate only when one is configured. A runner with the opt-out set SHALL log a warning
+once per start, worded the same in every SDK. No other setting SHALL switch off either check.
+
 #### Scenario: Wide-open start is explicit and loud
 
 - **WHEN** a user disables transport authentication
 - **THEN** the disable requires an explicit setting and a warning is emitted on each
   boot for as long as it remains disabled
+
+#### Scenario: Both ends off need no certificate file
+
+- **GIVEN** a controller and a QUIC runner both started with `FLEZHA_TRANSPORT_AUTH=off`, and no
+  certificate file present on the runner's machine
+- **WHEN** the runner dials the controller
+- **THEN** the runner connects, the connection is encrypted, and the runner logged one warning
+  that controller verification is off
+
+#### Scenario: The runner opt-out does not admit a forged handshake
+
+- **GIVEN** a QUIC runner started with `FLEZHA_TRANSPORT_AUTH=off`
+- **WHEN** the controller's handshake signature does not verify against the certificate it
+  presented
+- **THEN** the handshake is refused
+
+#### Scenario: Only the controller off still checks the controller
+
+- **GIVEN** a controller started with `FLEZHA_TRANSPORT_AUTH=off` and a runner without it
+- **WHEN** the runner dials the controller with a trust anchor that did not sign the controller's
+  certificate
+- **THEN** the handshake is refused
 
 ### Requirement: An unprotected distribution link SHALL be warned on every boot
 
@@ -442,3 +493,33 @@ given.
 - **GIVEN** authorization is configured off
 - **WHEN** a runner connects claiming namespace `b` with no credential
 - **THEN** it SHALL be admitted to `b`
+
+### Requirement: The shipped certificate script SHALL cover the runner transport
+
+`deploy/dist-tls/make-certs.sh` SHALL make every certificate a cluster's runner transport needs,
+from an authority of its own:
+
+- an authority (`ca`);
+- each controller's server certificate (`node`), which SHALL be accepted by a QUIC runner dialling
+  any name the certificate carries;
+- runner client certificates (`client <dir> <name> [--namespace NS]`) carrying `clientAuth`, and,
+  when a namespace is given, the SPIFFE `/ns/<name>` entry the controller reads as the runner's
+  namespace.
+
+The script SHALL keep refusing to overwrite an authority or a certificate. Its header SHALL state
+that the runner authority and the distribution authority are two authorities, never one.
+
+#### Scenario: Several controllers share one runner authority
+
+- **GIVEN** an authority and a `node` certificate for each of two controllers, both made by the
+  script
+- **WHEN** a runner holding that authority and a `client` certificate lists both controllers in
+  `FLEZHA_QUIC_ADDRESSES` and connects to each in turn
+- **THEN** both handshakes complete
+
+#### Scenario: A namespaced client certificate proves its namespace
+
+- **GIVEN** a `client` certificate made with `--namespace agents`
+- **WHEN** a runner presenting it connects with enforcement configured
+- **THEN** the controller admits it to `agents` without a presented credential
+

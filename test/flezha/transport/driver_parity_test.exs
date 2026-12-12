@@ -28,6 +28,7 @@ defmodule Flezha.Transport.DriverParityTest do
   @declared_reasons [
     "connection_closed",
     "stream_reset",
+    "stream_stopped",
     "read_error",
     "write_error",
     "frame_too_large",
@@ -255,6 +256,16 @@ defmodule Flezha.Transport.DriverParityTest do
       # fails when: a frame written on a stream the wire closed is answered
       # `:ok` and dropped by the driver, so its sender believes it went.
       assert Native.send_frame(server_handle, "late", "frame", %{}) == {:error, :closed}
+    end
+
+    test "a server stopped under a stream tells its owner the stream closed" do
+      {server, path} = start_server()
+      {_client, server_handle} = connect(path)
+      server_id = Native.stream_id(server_handle)
+
+      Native.stop_server(server)
+
+      assert_receive {:flz_closed, ^server_id, "connection_closed"}, 5_000
     end
   end
 

@@ -28,7 +28,8 @@ defmodule FlezhaTest.SystemCase do
 
   Transports are the other axis and need no skip — a test enumerates
   `FlezhaTest.Helper.NodeTestHelper.transports/0`, so a transport the runtime
-  does not support never becomes a test.
+  does not support never becomes a test. A runner a scenario starts without
+  naming a transport takes its module's: see `transport_for/1`.
   """
 
   alias FlezhaTest.Helper.NodeTestHelper
@@ -73,6 +74,33 @@ defmodule FlezhaTest.SystemCase do
 
   def runtime_for(_context), do: NodeTestHelper.runtime()
 
+  @doc """
+  The transport a scenario's runners take when it names none: the `transport:`
+  tag in `context` when set, else `transport_of/2` over the tier's transports
+  the runtime supports. Every module thus runs on one transport, the same one
+  on every run and machine, and the modules share both.
+  """
+  def transport_for(%{transport: transport}) when is_atom(transport), do: transport
+
+  def transport_for(%{module: module} = context) do
+    supported = NodeTestHelper.transports(runtime_for(context))
+
+    transport_of(
+      module,
+      Enum.filter(FlezhaTest.Tiers.fetch(:system).transports, &(&1 in supported))
+    )
+  end
+
+  @doc "Publish the runtime and transport `context` spawns to the calling process."
+  def publish_spawn(context) do
+    NodeTestHelper.put_spawn_runtime(runtime_for(context))
+    NodeTestHelper.put_spawn_transport(transport_for(context))
+  end
+
+  @doc "The transport a stable hash of `module`'s name picks from `transports`."
+  def transport_of(module, transports),
+    do: Enum.at(transports, :erlang.phash2(inspect(module), length(transports)))
+
   defmacro __using__(opts) do
     capability = Keyword.fetch!(opts, :capability)
 
@@ -92,13 +120,13 @@ defmodule FlezhaTest.SystemCase do
       # A `setup_all` context carries the MODULE tags only — no per-test `@tag`
       # exists yet — which is what a module-wide fleet should read anyway.
       setup_all context do
-        NodeTestHelper.put_spawn_runtime(FlezhaTest.SystemCase.runtime_for(context))
+        FlezhaTest.SystemCase.publish_spawn(context)
 
         :ok
       end
 
       setup context do
-        NodeTestHelper.put_spawn_runtime(FlezhaTest.SystemCase.runtime_for(context))
+        FlezhaTest.SystemCase.publish_spawn(context)
 
         :ok
       end

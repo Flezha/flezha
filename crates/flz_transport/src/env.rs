@@ -34,6 +34,7 @@ pub const CONNECT_SETTINGS: &[(&str, &str)] = &[
     ("ca_cert_path", "FLEZHA_CA_CERT_PATH"),
     ("quic_client_cert", "FLEZHA_QUIC_CLIENT_CERT"),
     ("quic_client_key", "FLEZHA_QUIC_CLIENT_KEY"),
+    ("transport_auth", "FLEZHA_TRANSPORT_AUTH"),
     ("namespace_secret", "FLEZHA_NAMESPACE_SECRET"),
     ("start_wait_ms", "FLEZHA_RUNNER_START_WAIT_MS"),
 ];

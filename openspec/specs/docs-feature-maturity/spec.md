@@ -69,10 +69,10 @@ to use it.
 
 #### Scenario: An experimental feature runs exactly as it would unlisted
 
-- **GIVEN** a controller configured with QUIC among its transports
-- **WHEN** it starts
-- **THEN** the QUIC listener SHALL start, accept runners and carry traffic exactly as it
-  would if the record did not list it, with no additional setting required
+- **GIVEN** a feature with an experimental entry, switched on
+- **WHEN** the process that runs it starts
+- **THEN** the feature SHALL start and behave exactly as it would if the record did not
+  list it, with no additional setting required
 
 #### Scenario: Removing an experimental feature is not a compatibility break
 
@@ -124,32 +124,27 @@ emitted where the feature is started, and SHALL NOT repeat per connection, per
 reconnection, per stream or per frame. A selection consulted on every connection attempt
 SHALL announce once for the life of the process.
 
-For the QUIC transport there are three such points, and each SHALL announce: the
-controller's QUIC listener at startup; the transport selection in `flz_transport`, which
-the Rust, Java, Node, Python, Ruby, PHP and Go runners all reach; and the Elixir SDK's own
-transport selection, which does not go through `flz_transport`.
-
 A support tier SHALL NOT be announced at runtime.
 
-#### Scenario: A QUIC controller warns once
+#### Scenario: An experimental feature warns once per process
 
-- **GIVEN** a controller whose transports include QUIC
-- **WHEN** it starts and several runners connect over QUIC
-- **THEN** exactly one warning naming the QUIC transport and the record SHALL have been
-  logged by that controller
+- **GIVEN** a process that switches on a feature with an experimental entry
+- **WHEN** it starts, and the feature is used over several connections
+- **THEN** exactly one warning naming the feature and the record SHALL have been logged by
+  that process
 
-#### Scenario: A QUIC runner warns once
+#### Scenario: A process using only stable features says nothing
 
-- **GIVEN** a runner of any SDK configured for the QUIC transport
-- **WHEN** it connects, disconnects and reconnects
-- **THEN** exactly one warning naming the QUIC transport and the record SHALL have been
-  logged by that runner process
-
-#### Scenario: A UDS process says nothing
-
-- **GIVEN** a controller or a runner using only the UDS transport
+- **GIVEN** a controller or a runner using only features the record does not list
 - **WHEN** it starts
 - **THEN** no maturity warning SHALL be logged
+
+#### Scenario: A QUIC process says nothing about maturity
+
+- **GIVEN** a controller whose transports include QUIC, and a runner of any SDK configured
+  for QUIC
+- **WHEN** each starts and the runner connects
+- **THEN** neither SHALL log a maturity warning
 
 #### Scenario: A tier 2 runner says nothing about its tier
 
@@ -163,10 +158,9 @@ The marker SHALL be one fixed form, naming the entry's status and id and linking
 row in the record, `[experimental: <id>]` or `[preview: <id>]`, so a reader can follow it
 and a gate can match it to an entry. A marker's label SHALL equal its entry's status.
 
-Each surface the record lists for an entry SHALL carry that entry's marker. For the QUIC
-transport those surfaces SHALL include at least the configuration reference rows for the
-settings that select or configure it, the README's statement of the available transports,
-and the changelog.
+Each surface the record lists for an entry SHALL carry that entry's marker. For an
+experimental feature those surfaces SHALL include at least the configuration reference rows
+for the settings that select or configure it, and the changelog.
 
 Outside the record and this requirement, no tracked prose surface SHALL describe a feature
 as experimental unless the description is a marker for an entry the record lists. Prose
@@ -176,11 +170,18 @@ streamed part.
 The record SHALL say which surfaces the gate checks and which it does not, so a green gate
 is never read as covering documentation it cannot see.
 
-#### Scenario: The configuration reference marks the QUIC settings
+#### Scenario: The configuration reference marks an experimental feature's settings
 
+- **GIVEN** a feature with an experimental entry
 - **WHEN** a page under `docs/public/configuration/` is read
-- **THEN** each row for a setting that selects or configures the QUIC transport SHALL carry
-  the QUIC entry's marker
+- **THEN** each row for a setting that selects or configures that feature SHALL carry the
+  entry's marker
+
+#### Scenario: The QUIC settings carry no marker once it is stable
+
+- **WHEN** the configuration reference, the README and the runner connection guide are read
+- **THEN** no row or sentence about the QUIC transport SHALL carry a maturity marker or call
+  it experimental
 
 #### Scenario: An unlisted feature called experimental is refused
 
@@ -306,4 +307,18 @@ At the change that introduces the label, no entry SHALL be preview.
 - **WHEN** the record is read at the change that introduces the preview label
 - **THEN** it SHALL hold one entry, the QUIC transport with status `experimental`, and no
   SDK's tier row or marker SHALL have changed
+
+### Requirement: The QUIC transport SHALL be stable
+
+The maturity record SHALL hold no entry for the QUIC transport. Its entry, every marker that
+named it, and the runtime announcements at the controller's QUIC listener and at the runner's
+transport selection SHALL be removed by the change that hardens it, and the changelog SHALL
+record the graduation. The gate SHALL stay green with no experimental entry, and SHALL report
+zero experimental entries when there are none.
+
+#### Scenario: The record after graduation
+
+- **WHEN** the maturity record is read after this change
+- **THEN** it SHALL list no entry for the QUIC transport, and the gate SHALL exit zero and
+  report the number of experimental entries it read
 

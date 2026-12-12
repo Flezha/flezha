@@ -184,7 +184,7 @@ fn quic_candidate_note(quic_addresses: Option<&str>) -> String {
     };
 
     let (resolved, unresolved) = config::resolve_entries(&entries);
-    let resolved: Vec<String> = resolved.iter().map(|a| a.to_string()).collect();
+    let resolved: Vec<String> = resolved.iter().map(|c| c.addr.to_string()).collect();
 
     let walked = format!("QUIC controller candidates walked: {}", resolved.join(", "));
     if unresolved.is_empty() {

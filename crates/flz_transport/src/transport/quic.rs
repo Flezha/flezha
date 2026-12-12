@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -9,10 +9,9 @@ use bytes::Bytes;
 use crossbeam::channel;
 use mio::net::UdpSocket;
 use mio::{Events, Interest, Poll, Token, Waker};
-use quinn_proto::{
-    ClientConfig, ConnectionHandle, Dir, EndpointConfig, Event, StreamEvent, StreamId,
-};
+use quinn_proto::{ConnectionHandle, Dir, EndpointConfig, Event, StreamEvent, StreamId};
 
+use super::close_reason::CloseReason;
 use super::send_gate::SendGate;
 use super::Wire;
 
@@ -29,9 +28,14 @@ const WAKER_TOKEN: Token = Token(1);
 /// here, so a fixture cannot quietly run against a channel that never fills.
 const CHUNK_CHANNEL_DEPTH: usize = 64;
 
+/// Why a stream ended, set by the driver before it lets go of the stream and
+/// read by the stream's reader once the chunks run out.
+type EndCell = Arc<OnceLock<CloseReason>>;
+
 enum DriverCommand {
     OpenStream {
         read_tx: channel::Sender<Bytes>,
+        end: EndCell,
         reply: channel::Sender<io::Result<StreamId>>,
     },
     Write {
@@ -46,6 +50,7 @@ enum DriverCommand {
 
 struct StreamSlot {
     read_tx: channel::Sender<Bytes>,
+    end: EndCell,
     write_buf: Vec<u8>,
     /// Writers whose bytes are in `write_buf`, in the order they appended.
     /// Every one is answered when the buffer drains: a writer blocks on its
@@ -65,9 +70,10 @@ struct StreamSlot {
 
 impl StreamSlot {
     /// The slot a freshly opened stream starts with.
-    fn new(read_tx: channel::Sender<Bytes>) -> Self {
+    fn new(read_tx: channel::Sender<Bytes>, end: EndCell) -> Self {
         Self {
             read_tx,
+            end,
             write_buf: Vec::new(),
             pending_write_replies: Vec::new(),
             gate: SendGate::new(),
@@ -95,6 +101,13 @@ impl StreamSlot {
             Err(channel::TrySendError::Disconnected(_)) => false,
         }
     }
+
+    /// Say why the stream ended, then let the reader go: dropping the slot
+    /// disconnects its channel, and the reader reads the reason once the
+    /// chunks already sent run out.
+    fn end(self, reason: CloseReason) {
+        let _ = self.end.set(reason);
+    }
 }
 
 struct ChannelReader {
@@ -107,6 +120,18 @@ struct ChannelReader {
     // The driver's waker, so a read that makes room in a full channel resumes
     // the stream the driver suspended. `None` outside a real connection.
     waker: Option<Arc<Waker>>,
+    end: EndCell,
+}
+
+impl ChannelReader {
+    /// What a read answers once the driver let the stream go: the end of the
+    /// stream for a clean finish, the reason as an error for any other end.
+    fn ended(&self) -> io::Result<usize> {
+        match self.end.get() {
+            None | Some(CloseReason::ConnectionClosed) => Ok(0),
+            Some(reason) => Err(reason.clone().into()),
+        }
+    }
 }
 
 impl Read for ChannelReader {
@@ -130,11 +155,11 @@ impl Read for ChannelReader {
                         "QUIC read timed out",
                     ))
                 }
-                Err(channel::RecvTimeoutError::Disconnected) => return Ok(0),
+                Err(channel::RecvTimeoutError::Disconnected) => return self.ended(),
             },
             None => match self.rx.recv() {
                 Ok(c) => c,
-                Err(_) => return Ok(0), // Channel closed = stream finished
+                Err(_) => return self.ended(),
             },
         };
         // A chunk taken from a full channel makes room for the one the driver
@@ -165,22 +190,24 @@ pub struct QuicClient {
 }
 
 impl QuicClient {
-    /// Connect to a QUIC server at the given address using the CA cert for
-    /// verification. When the configured client cert/key pair exists on disk
-    /// it is presented for mutual TLS — the server requires it by default.
-    /// Dial one already-resolved address. Resolution is the caller's, and
-    /// happens per attempt: an address parsed once at startup is the failure
-    /// the candidate list exists to remove.
-    pub fn connect(addr: SocketAddr, ca_cert_path: &str) -> io::Result<QuicClient> {
-        let mut client_config = ClientConfig::new(Arc::new(
-            quinn_proto::crypto::rustls::QuicClientConfig::try_from(
-                super::tls::build_quic_client_crypto(ca_cert_path)?,
-            )
-            .map_err(io::Error::other)?,
-        ));
-        client_config.transport_config(Arc::new(transport_config()));
+    /// Dial one already-resolved address, checking the server's certificate
+    /// against `server_name`, the name or address the runner was given for it,
+    /// and against the `trust` anchor file, or against no anchor when the
+    /// runner switched that check off. When the configured client cert/key pair
+    /// exists on disk it is presented for mutual TLS: the server requires it by
+    /// default. A handshake not done `within` fails `TimedOut`: an address
+    /// nobody answers at sends nothing back, and would otherwise hold the dial
+    /// for the whole idle timeout. Resolution is the caller's, and happens per
+    /// attempt: an address parsed once at startup is the failure the candidate
+    /// list exists to remove.
+    pub fn connect(
+        addr: SocketAddr,
+        server_name: &str,
+        trust: Option<&str>,
+        within: Duration,
+    ) -> io::Result<QuicClient> {
+        let client_config = super::tls::quic_client_config(trust)?;
 
-        // --- UDP socket + mio Poll ---
         let std_udp = std::net::UdpSocket::bind("0.0.0.0:0")?;
         std_udp.set_nonblocking(true)?;
         let mut udp = UdpSocket::from_std(std_udp);
@@ -190,20 +217,24 @@ impl QuicClient {
             .register(&mut udp, UDP_TOKEN, Interest::READABLE | Interest::WRITABLE)?;
         let waker = Arc::new(Waker::new(poll.registry(), WAKER_TOKEN)?);
 
-        // --- quinn-proto Endpoint + Connection ---
         let mut endpoint =
             quinn_proto::Endpoint::new(Arc::new(EndpointConfig::default()), None, true, None);
 
         let (conn_handle, mut connection) = endpoint
-            .connect(Instant::now(), client_config, addr, "localhost")
-            .map_err(|e| io::Error::other(format!("QUIC connect error: {}", e)))?;
+            .connect(Instant::now(), client_config, addr, server_name)
+            .map_err(|e| io::Error::other(format!("QUIC connect to {server_name} error: {e}")))?;
 
-        // --- Blocking handshake ---
-        drive_handshake(&mut poll, &udp, &mut endpoint, conn_handle, &mut connection)?;
+        drive_handshake(
+            &mut poll,
+            &udp,
+            &mut endpoint,
+            conn_handle,
+            &mut connection,
+            Instant::now() + within,
+        )
+        .map_err(|e| io::Error::new(e.kind(), format!("QUIC handshake with {server_name}: {e}")))?;
 
-        // --- Spawn driver thread ---
         let (cmd_tx, cmd_rx) = channel::unbounded::<DriverCommand>();
-        let waker_clone = Arc::clone(&waker);
 
         let driver_handle = thread::Builder::new()
             .name("quic-io-driver".into())
@@ -214,7 +245,7 @@ impl QuicClient {
 
         Ok(QuicClient {
             cmd_tx,
-            waker: waker_clone,
+            waker,
             _driver_handle: driver_handle,
         })
     }
@@ -223,10 +254,12 @@ impl QuicClient {
     pub fn open_bidi_stream(&self) -> io::Result<QuicBidiStream> {
         let (read_tx, read_rx) = channel::bounded::<Bytes>(CHUNK_CHANNEL_DEPTH);
         let (reply_tx, reply_rx) = channel::bounded::<io::Result<StreamId>>(1);
+        let end = EndCell::default();
 
         self.cmd_tx
             .send(DriverCommand::OpenStream {
                 read_tx,
+                end: Arc::clone(&end),
                 reply: reply_tx,
             })
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "Driver thread gone"))?;
@@ -245,6 +278,7 @@ impl QuicClient {
                 buf: Bytes::new(),
                 read_timeout: None,
                 waker: Some(Arc::clone(&self.waker)),
+                end,
             })),
         })
     }
@@ -335,6 +369,7 @@ fn drive_handshake(
     endpoint: &mut quinn_proto::Endpoint,
     conn_handle: ConnectionHandle,
     connection: &mut quinn_proto::Connection,
+    deadline: Instant,
 ) -> io::Result<()> {
     let mut events = Events::with_capacity(64);
     let mut udp_buf = vec![0u8; 65536];
@@ -344,7 +379,11 @@ fn drive_handshake(
     flush_transmits(connection, udp, &mut transmit_buf)?;
 
     loop {
-        poll.poll(&mut events, Some(poll_timeout(connection)))?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "no answer"));
+        }
+        poll.poll(&mut events, Some(poll_timeout(connection).min(left)))?;
         let now = Instant::now();
         expire_timer(connection, now);
         pump_udp(udp, &mut udp_buf, endpoint, conn_handle, connection, now)?;
@@ -418,9 +457,13 @@ fn handle_command(
     now: Instant,
 ) -> bool {
     match cmd {
-        DriverCommand::OpenStream { read_tx, reply } => match connection.streams().open(Dir::Bi) {
+        DriverCommand::OpenStream {
+            read_tx,
+            end,
+            reply,
+        } => match connection.streams().open(Dir::Bi) {
             Some(stream_id) => {
-                streams.insert(stream_id, StreamSlot::new(read_tx));
+                streams.insert(stream_id, StreamSlot::new(read_tx, end));
                 let _ = reply.send(Ok(stream_id));
             }
             None => {
@@ -500,7 +543,7 @@ fn write_or_buffer(
             slot.pending_write_replies.push((total_len, reply));
         }
         Err(e) => {
-            let _ = reply.send(Err(write_failed(&e)));
+            let _ = reply.send(Err(CloseReason::from(&e).into()));
         }
     }
 }
@@ -525,15 +568,10 @@ fn write_or_refuse(
                 Ok(data.len())
             }
             Err(quinn_proto::WriteError::Blocked) => Err(io::ErrorKind::WouldBlock.into()),
-            Err(e) => Err(write_failed(&e)),
+            Err(e) => Err(CloseReason::from(&e).into()),
         }
     };
     let _ = reply.send(answer);
-}
-
-/// What a writer is told when the stream itself failed under it.
-fn write_failed(e: &quinn_proto::WriteError) -> io::Error {
-    io::Error::new(io::ErrorKind::BrokenPipe, format!("QUIC write error: {e}"))
 }
 
 /// The one answer a refused frame gets. `WouldBlock` and not `BrokenPipe`:
@@ -561,33 +599,59 @@ fn dispatch_stream_events(
 ) -> bool {
     while let Some(event) = connection.poll() {
         match event {
-            Event::Stream(StreamEvent::Readable { id }) => {
-                drain_readable(connection, id, streams);
-            }
-            Event::Stream(StreamEvent::Writable { id }) => {
-                flush_write_buffer(connection, id, streams);
-            }
+            Event::Stream(event) => handle_stream_event(connection, event, streams),
             Event::ConnectionLost { reason } => {
                 crate::notice!(
                     Warn,
                     "QUIC connection lost; driver thread exiting: {reason}"
                 );
+                let reason = CloseReason::ConnectionLost(reason.to_string());
+                for (_, slot) in streams.drain() {
+                    slot.end(reason.clone());
+                }
                 return true;
             }
-            _ => {}
+            // The handshake's own events, done before the driver starts; a
+            // runner sends no datagrams.
+            Event::HandshakeDataReady
+            | Event::Connected
+            | Event::DatagramReceived
+            | Event::DatagramsUnblocked => {}
         }
     }
     false
 }
 
-/// Drain readable data from a stream and push to the channel, dropping the
-/// slot the moment the stream itself has ended.
+/// One stream event, with an arm for every one quinn reports.
+fn handle_stream_event(
+    connection: &mut quinn_proto::Connection,
+    event: StreamEvent,
+    streams: &mut HashMap<StreamId, StreamSlot>,
+) {
+    match event {
+        StreamEvent::Readable { id } => drain_readable(connection, id, streams),
+        // A write on a stopped stream fails, so the writers waiting on its
+        // buffer are answered with the reason rather than left waiting for
+        // room that will never come.
+        StreamEvent::Writable { id } | StreamEvent::Stopped { id, .. } => {
+            flush_write_buffer(connection, id, streams);
+        }
+        // The controller opens no stream of its own; a finished send half and
+        // a new stream credit need nothing of the driver.
+        StreamEvent::Opened { .. }
+        | StreamEvent::Finished { .. }
+        | StreamEvent::Available { .. } => {}
+    }
+}
+
+/// Drain readable data from a stream and push to the channel, ending the slot
+/// the moment the stream itself has ended.
 ///
-/// `Ok(None)` from `Chunks::next` is the peer's FIN with every byte read and a
-/// reset ends the stream too, while `Err(Blocked)` is only "nothing more right
-/// now": they say different things and only the first two end anything. Ending
-/// it drops the chunk sender with the slot, and that disconnect is the only way
-/// a reader on ONE stream of a live connection hears that its stream is gone.
+/// `Ok(None)` from `Chunks::next` is the peer's FIN with every byte read, a
+/// reset and a failed read end the stream too, while `Err(Blocked)` is only
+/// "nothing more right now". Ending it drops the chunk sender with the slot,
+/// and that disconnect, with the reason set beside it, is the only way a reader
+/// on ONE stream of a live connection hears that its stream is gone and why.
 /// Left in the map, that reader waits for a frame the peer will never send
 /// until the connection itself dies.
 ///
@@ -609,31 +673,38 @@ fn drain_readable(
         }
     }
 
-    let mut ended = false;
-    if let Ok(mut chunks) = connection.recv_stream(id).read(true) {
-        loop {
-            match chunks.next(usize::MAX) {
-                Ok(Some(chunk)) => {
-                    if !slot.offer_chunk(chunk.bytes) {
-                        break; // Suspended, or the consumer is gone
+    let mut ended = None;
+    match connection.recv_stream(id).read(true) {
+        Ok(mut chunks) => {
+            loop {
+                match chunks.next(usize::MAX) {
+                    Ok(Some(chunk)) => {
+                        if !slot.offer_chunk(chunk.bytes) {
+                            break; // Suspended, or the consumer is gone
+                        }
+                    }
+                    Ok(None) => {
+                        ended = Some(CloseReason::ConnectionClosed);
+                        break;
+                    }
+                    Err(quinn_proto::ReadError::Blocked) => break,
+                    Err(quinn_proto::ReadError::Reset(_)) => {
+                        ended = Some(CloseReason::StreamReset);
+                        break;
                     }
                 }
-                Ok(None) => {
-                    ended = true; // The peer's FIN, every byte read
-                    break;
-                }
-                Err(quinn_proto::ReadError::Blocked) => break,
-                Err(e) => {
-                    crate::notice!(Warn, "QUIC stream {id:?} read error: {e}");
-                    ended = true; // A reset ends the stream as surely as a FIN
-                    break;
-                }
             }
+            let _ = chunks.finalize();
         }
-        let _ = chunks.finalize();
+        Err(e) => {
+            crate::notice!(Warn, "QUIC stream {id:?} read error: {e}");
+            ended = Some(CloseReason::ReadError);
+        }
     }
-    if ended {
-        streams.remove(&id);
+    if let Some(reason) = ended {
+        if let Some(slot) = streams.remove(&id) {
+            slot.end(reason);
+        }
     }
 }
 
@@ -685,8 +756,9 @@ fn flush_write_buffer(
         Err(quinn_proto::WriteError::Blocked) => {} // Still blocked: keep the buffer.
         Err(e) => {
             slot.write_buf.clear();
+            let reason = CloseReason::from(&e);
             for (_, reply) in slot.pending_write_replies.drain(..) {
-                let _ = reply.send(Err(write_failed(&e)));
+                let _ = reply.send(Err(reason.clone().into()));
             }
         }
     }

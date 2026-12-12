@@ -144,7 +144,7 @@ defmodule Flezha.Transport.CertGenerator do
 
     role_extensions =
       case role do
-        :server -> [san_extension(hostname), extended_key_usage_extension(:server)]
+        :server -> [san_extension(), extended_key_usage_extension(:server)]
         :client -> [extended_key_usage_extension(:client)]
       end
 
@@ -257,12 +257,18 @@ defmodule Flezha.Transport.CertGenerator do
     {:Extension, {2, 5, 29, 37}, false, :public_key.der_encode(:ExtKeyUsageSyntax, [oid])}
   end
 
-  defp san_extension(hostname) do
-    # SubjectAltName with dNSName and IP address
-    san_entries = [
-      {:dNSName, to_charlist(hostname)},
-      {:iPAddress, [127, 0, 0, 1]}
-    ]
+  # The names a runner on this host may dial the controller by: a runner checks
+  # the certificate against the name or address it was given.
+  defp san_extension do
+    {:ok, host} = :inet.gethostname()
+
+    san_entries =
+      Enum.uniq([
+        {:dNSName, ~c"localhost"},
+        {:dNSName, host},
+        {:iPAddress, [127, 0, 0, 1]},
+        {:iPAddress, List.duplicate(0, 15) ++ [1]}
+      ])
 
     {:Extension, {2, 5, 29, 17}, false, :public_key.der_encode(:SubjectAltName, san_entries)}
   end

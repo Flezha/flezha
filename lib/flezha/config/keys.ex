@@ -196,9 +196,9 @@ defmodule Flezha.Config.Keys do
      key: true, env: "FLEZHA_CLIENT_CERT_PATH"},
     {:client_key_path, :path, "storage/app/certs/client.key",
      key: true, env: "FLEZHA_CLIENT_KEY_PATH"},
-    # Peer authentication posture: required by default; the explicit wide-open
-    # opt-out is warned on every boot while it is set.
-    {:transport_auth_required, :bool, true, key: true, env: "FLEZHA_TRANSPORT_AUTH"},
+    # Peer authentication posture: required by default; turning it off warns.
+    {:transport_auth_required, :bool, true,
+     key: true, env: "FLEZHA_TRANSPORT_AUTH", runtimes: [:controller, :rust]},
     # A second trust anchor on purpose: two files a user may point apart.
     {:quic_client_ca_path, :path, "storage/app/certs/ca.pem",
      key: true, env: "FLEZHA_QUIC_CLIENT_CA"},

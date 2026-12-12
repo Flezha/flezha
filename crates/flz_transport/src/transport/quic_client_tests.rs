@@ -24,6 +24,8 @@ pub(super) struct Client {
     /// life of the drive as the real driver's `ChannelReader` does, and is
     /// what a reader case reads through.
     pub(super) read_rx: channel::Receiver<Bytes>,
+    /// Where the driver says why the stream ended.
+    pub(super) end: EndCell,
 }
 
 impl Client {
@@ -32,12 +34,29 @@ impl Client {
         pair.connect();
         let stream_id = pair.open_stream();
         let (read_tx, read_rx) = channel::bounded(CHUNK_CHANNEL_DEPTH);
-        let streams = HashMap::from([(stream_id, StreamSlot::new(read_tx))]);
+        let end = EndCell::default();
+        let streams = HashMap::from([(stream_id, StreamSlot::new(read_tx, Arc::clone(&end)))]);
         Client {
             pair,
             stream_id,
             streams,
             read_rx,
+            end,
+        }
+    }
+
+    /// The stream's reader, as `open_bidi_stream` builds it.
+    pub(super) fn reader(
+        &self,
+        read_timeout: Option<Duration>,
+        waker: Option<Arc<Waker>>,
+    ) -> ChannelReader {
+        ChannelReader {
+            rx: self.read_rx.clone(),
+            buf: Bytes::new(),
+            read_timeout,
+            waker,
+            end: Arc::clone(&self.end),
         }
     }
 
@@ -66,7 +85,7 @@ impl Client {
 
     /// Fill the peer's flow-control window so the next write blocks. Returns
     /// the receiver of the write that is now buffered and still owed an answer.
-    fn block(&mut self) -> Reply {
+    pub(super) fn block(&mut self) -> Reply {
         let frame = vec![b'a'; 256 * 1024];
         for _ in 0..200 {
             let (rx, answer) = self.write(frame.clone());

@@ -68,7 +68,7 @@ Each entry below carries the surfaces that must show its label. A page marks a l
 part in one fixed form, naming the entry's label and id and linking to its row:
 
 ```markdown
-[experimental: quic](#quic)
+[experimental: <id>](#<id>)
 ```
 
 with `preview` in place of `experimental` for a preview entry, and states an SDK's tier the
@@ -99,11 +99,10 @@ their pages under `docs/internal/sdk/` and nowhere else.
 
 ## Experimental and preview entries
 
-A preview entry's `announced-by` reads `none`.
+A preview entry's `announced-by` reads `none`. No feature is listed today.
 
 | id | feature | status | marked | promise | surfaces | announced-by |
 |---|---|---|---|---|---|---|
-| <a id="quic"></a>quic | The QUIC transport, between a runner and a controller. The Unix domain socket transport is the default and is stable. | experimental | 2026-09-10 | Its settings and behaviour may change drastically, and it may be removed, without a compatibility break. Until it graduates, it is far less exercised than the socket transport. | `docs/public/configuration/environment_variables.md`, `docs/public/configuration/application_env.md`, `docs/public/configuration/runner_environment.md`, `docs/public/topics/deploying/connecting_a_runner.md`, `docs/public/topics/core/authorization.md`, `docs/public/topics/deploying/deploying_a_controller.md`, `docs/internal/sdk/protocol_spec.md` | `lib/flezha/transport/server.ex` `listen(:quic)`, the controller's QUIC listener; `crates/flz_transport/src/transport/config.rs` `get_transport_type`, the transport selection the Rust, Java, Node, Python, Ruby, PHP, Go and Elixir runners and the `flz` CLI reach |
 
 ## SDK support tiers
 

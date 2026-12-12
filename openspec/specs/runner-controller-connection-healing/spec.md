@@ -596,9 +596,12 @@ A runner that has connected at least once SHALL attempt that address first on ev
 attempt, and SHALL order the remaining candidates randomly. The preference SHALL be held for the
 process lifetime and SHALL NOT be persisted across a runner restart.
 
-Reconnecting to the controller that already holds a runner's bindings is a binding swap; a
-reconnect elsewhere is a fresh connect that leaves the previous controller to heal that runner's
-relays independently.
+Reconnecting to the controller that already holds a runner's bindings is a binding swap. A
+reconnect elsewhere is a fresh connect: the controller it reached starts serving the runner's
+factories, and the controller it left, once no runner of its own serves a factory for
+`group_withdraw_grace_ms`, withdraws that factory, so the relays of that factory move to a
+controller that serves it, with their state, as the served-groups placement moves them. A runner
+that returns to the controller it left within the grace SHALL move no relay.
 
 #### Scenario: A reconnect returns to the same controller
 - **WHEN** a runner connected through one of several candidates loses its connection and the same controller is reachable again
@@ -607,6 +610,11 @@ relays independently.
 #### Scenario: A fleet-wide restart does not converge on one candidate
 - **WHEN** several runners sharing a candidate list reconnect after their controllers restart and no last-good address is reachable
 - **THEN** the order in which each runner walks the remaining candidates is randomised per runner
+
+#### Scenario: A runner that cannot reach its controller takes its relays elsewhere
+- **GIVEN** controllers A and B in one cluster, and a QUIC runner listing both whose relays run on B, the only runner either controller has
+- **WHEN** B stops accepting QUIC connections while it stays in the cluster
+- **THEN** the runner connects to A, and after `group_withdraw_grace_ms` its relays run on A with the state they held on B
 
 ### Requirement: A failed connection is diagnosed once before it is retried
 
@@ -839,6 +847,12 @@ A suspended stream SHALL resume once its reader has room, without waiting for th
 connection's next timer, and SHALL deliver every byte the peer wrote, once, in
 the order it was written.
 
+Because unread bytes count against both the stream's window and the connection's, the QUIC
+transport settings SHALL make the connection's receive window at least the stream receive
+window times the most streams one runner connection may open, and the server's stream limit
+SHALL be that number. Then any set of stalled streams holds only its own windows, and no other
+stream of the connection loses credit to them. Both ends SHALL use the same settings.
+
 #### Scenario: A reader that stops reading leaves the connection serving
 
 - **GIVEN** a runner connection carrying two streams
@@ -852,6 +866,12 @@ the order it was written.
 - **WHEN** the reader of a suspended stream drains what it has
 - **THEN** the stream SHALL resume, and the reader SHALL receive every byte the
   peer wrote, exactly once and in the order it was written
+
+#### Scenario: Two stalled streams do not starve a third
+
+- **GIVEN** a runner connection carrying three streams
+- **WHEN** the readers of two streams stop reading after their peer filled both streams' windows
+- **THEN** the third stream SHALL go on delivering everything its peer writes
 
 ### Requirement: The controller SHALL NOT record a stream handover it has not been answered
 

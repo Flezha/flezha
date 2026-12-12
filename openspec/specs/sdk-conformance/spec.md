@@ -11,7 +11,6 @@ remembered. This capability also covers the smoke and full tiers, the nightly an
 the conformance report, the shared fixtures and wire constants an extracted SDK vendors, and the
 required capabilities every SDK must prove, from the short form and steps relays to parts, calls and
 refusal rows. Judging a topology is one check in one vocabulary of refusals, held by its own tests.
-
 ## Requirements
 ### Requirement: The runtime under test is selected per run, from the environment
 
@@ -1148,4 +1147,37 @@ Judging a topology SHALL be done by `flz_core::host::register::check` against
 
 - **WHEN** an SDK builder raises a topology refusal of its own
 - **THEN** `topology_check_test.exs` SHALL fail naming the site
+
+### Requirement: The system tier SHALL split its modules between the transports, and peer controllers SHALL listen on QUIC
+
+A runner a test starts without naming a transport SHALL take its module's transport. A module
+MAY pin one with `@moduletag transport:`. An unpinned module SHALL get one of the tier row's
+transports by a stable function of the module's name, the same on every run and every machine.
+A module that fans out over both transports SHALL keep doing so. The gate that prints a tier's
+coverage SHALL print how many modules run over each transport.
+
+A peer controller a multi-node test starts SHALL listen on every transport the host controller
+does, on a QUIC address of its own, given to it as each of its other exclusively owned resources
+is. No test helper SHALL pin a peer to one transport.
+
+Together, these SHALL NOT add more than 10 % to the wall time of plain `mix test` or of the full
+run, measured against the times before this requirement.
+
+#### Scenario: An unpinned module runs over the same transport on every run
+
+- **WHEN** an unpinned system module starts a runner without naming a transport, in two
+  separate runs on two machines
+- **THEN** the runner uses the same transport in both runs
+
+#### Scenario: Both transports carry system modules
+
+- **WHEN** the coverage gate runs
+- **THEN** it prints a count of modules for each transport, and each count is at least a third
+  of the tier's modules
+
+#### Scenario: A peer controller accepts a QUIC runner
+
+- **GIVEN** a multi-node test that starts a peer controller
+- **WHEN** a QUIC runner dials that peer's own address
+- **THEN** it connects to that peer and to no other controller
 

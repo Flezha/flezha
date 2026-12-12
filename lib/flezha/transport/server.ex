@@ -51,10 +51,6 @@ defmodule Flezha.Transport.Server do
   @stream_type_primary 1
   @stream_type_secondary 2
 
-  @quic_experimental "[Transport.Server] the QUIC transport is experimental: its settings and " <>
-                       "behaviour may change drastically or it may be removed without a " <>
-                       "compatibility break. See docs/public/publishing/maturity.md#quic"
-
   @doc """
   Start the server for `opts[:transport]`. `opts[:cli_request]` serves a `flz`
   request arriving on UDS, as `(stream, body) -> :ok`.
@@ -216,7 +212,6 @@ defmodule Flezha.Transport.Server do
   end
 
   defp listen(:quic) do
-    Logger.warning(@quic_experimental)
     # Ensure TLS certificates exist before starting QUIC server.
     CertGenerator.ensure_certs()
 

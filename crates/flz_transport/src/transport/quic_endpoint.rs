@@ -8,20 +8,30 @@ use bytes::BytesMut;
 use mio::net::UdpSocket;
 use quinn_proto::{ConnectionHandle, DatagramEvent, IdleTimeout, Transmit};
 
+/// The most streams one runner connection may hold open: its control stream
+/// and two for each of up to 63 channels.
+const MAX_STREAMS: u32 = 128;
+/// What one stream may have in flight unread.
+const STREAM_WINDOW: u32 = 128 * 1024;
+/// What a whole connection may have in flight unread: every stream's window, so
+/// streams whose readers stopped hold only their own and never take the credit
+/// the connection's other streams need.
+const CONNECTION_WINDOW: u32 = STREAM_WINDOW * MAX_STREAMS;
+
 /// The transport settings both ends of a Flezha QUIC connection run: a 5 s
 /// keep-alive and an idle timeout aligned to the control-liveness window, so
 /// a wedged peer is declared dead in the same window on QUIC as on UDS
 /// instead of inheriting the quinn default (keep-alive << idle, so a live
-/// connection never idles out), plus the receive/send windows. The server
-/// adds its stream limit on top.
+/// connection never idles out), plus the stream limit and the windows.
 pub fn transport_config() -> quinn_proto::TransportConfig {
     let mut transport = quinn_proto::TransportConfig::default();
     transport.keep_alive_interval(Some(Duration::from_secs(5)));
     if let Ok(idle) = IdleTimeout::try_from(crate::transport::liveness::control_idle_timeout()) {
         transport.max_idle_timeout(Some(idle));
     }
-    transport.stream_receive_window(8_388_608u32.into());
-    transport.receive_window(16_777_216u32.into());
+    transport.max_concurrent_bidi_streams(MAX_STREAMS.into());
+    transport.stream_receive_window(STREAM_WINDOW.into());
+    transport.receive_window(CONNECTION_WINDOW.into());
     transport.send_window(8_388_608);
     transport
 }

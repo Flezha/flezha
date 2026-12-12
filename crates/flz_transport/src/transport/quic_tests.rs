@@ -22,6 +22,7 @@ fn channel_reader_honors_read_timeout_when_idle() {
         buf: Bytes::new(),
         read_timeout: Some(Duration::from_millis(120)),
         waker: None,
+        end: EndCell::default(),
     };
 
     let started = Instant::now();
@@ -50,6 +51,7 @@ fn channel_reader_returns_data_then_eof_on_disconnect() {
         buf: Bytes::new(),
         read_timeout: Some(Duration::from_millis(500)),
         waker: None,
+        end: EndCell::default(),
     };
 
     let mut out = [0u8; 64];
@@ -108,36 +110,104 @@ fn peer_ends_one_stream(case: Case) -> io::Error {
         case
     );
 
-    // `QuicBidiStream::read` is this call behind a lock, so reading the reader
-    // is reading the stream. The deadline is what makes an unfixed run fail
-    // instead of waiting for a frame that never comes.
-    let mut reader = ChannelReader {
-        rx: c.read_rx.clone(),
-        buf: Bytes::new(),
-        read_timeout: Some(Duration::from_millis(250)),
-        waker: None,
-    };
+    read_to_end(&c)
+}
+
+// A peer ending ONE stream ends that stream's reader, and says how. A finish
+// reads as end of stream, as the UDS control's does; a reset reads as the
+// declared reset, which a UDS peer has no way to send. Both are driven, because
+// the driver answers `Ok(None)` and `Err(Reset)` together.
+#[test]
+fn ending_one_quic_stream_tells_its_reader_how_it_ended() {
+    for (case, kind, word) in [
+        (Case::UdsShutdown, io::ErrorKind::UnexpectedEof, None),
+        (Case::QuicFinish, io::ErrorKind::UnexpectedEof, None),
+        (
+            Case::QuicReset,
+            io::ErrorKind::ConnectionReset,
+            Some("stream_reset"),
+        ),
+    ] {
+        let err = peer_ends_one_stream(case);
+        assert_eq!(err.kind(), kind, "{case:?}: {err}");
+        if let Some(word) = word {
+            assert_eq!(err.to_string(), word, "{case:?}");
+        }
+    }
+}
+
+/// A stream ended by the driver, read to its end the way a runner reads it.
+/// `QuicBidiStream::read` is this call behind a lock, so reading the reader is
+/// reading the stream. The deadline is what makes an unfixed run fail instead
+/// of waiting for a frame that never comes.
+fn read_to_end(c: &Client) -> io::Error {
+    let mut reader = c.reader(Some(Duration::from_millis(250)), None);
     extract_payload(&mut reader).expect_err("the stream has ended")
 }
 
-// A peer ending ONE stream is an end of stream to that stream's reader. Over
-// QUIC it was not: the driver kept the chunk sender in its stream map until the
-// whole connection died, so a runner went on reading a stream the controller
-// had already released. Both ways of ending it are driven, because the fix
-// answers `Ok(None)` and `Err(Reset)` together and a case that drove only the
-// FIN would leave half of it unpinned.
+// A stream quinn will no longer read, here because its every byte was already
+// taken, ends with the declared read error and leaves the driver's map, rather
+// than staying there with a reader waiting on it.
 #[test]
-fn ending_one_quic_stream_reads_as_end_of_stream_like_the_uds_control() {
-    for case in [Case::UdsShutdown, Case::QuicFinish, Case::QuicReset] {
-        let err = peer_ends_one_stream(case);
-        assert_eq!(
-            err.kind(),
-            io::ErrorKind::UnexpectedEof,
-            "{:?}: a peer ending one stream must read as end of stream, got {}",
-            case,
-            err
-        );
-    }
+fn a_stream_whose_read_fails_ends_with_read_error() {
+    let mut c = Client::connected();
+    c.pair
+        .server_conn()
+        .send_stream(c.stream_id)
+        .finish()
+        .unwrap();
+    c.pair.step();
+    let mut recv = c.pair.client.recv_stream(c.stream_id);
+    let mut chunks = recv.read(true).unwrap();
+    while let Ok(Some(_)) = chunks.next(usize::MAX) {}
+    let _ = chunks.finalize();
+
+    drain_readable(&mut c.pair.client, c.stream_id, &mut c.streams);
+    assert!(c.streams.is_empty(), "the slot is released");
+    assert_eq!(read_to_end(&c).to_string(), "read_error");
+}
+
+// The controller stopped reading a stream a writer is waiting on. The writer is
+// answered with the declared reason at once, not left waiting for room the
+// stream will never get.
+#[test]
+fn a_writer_on_a_stopped_stream_is_told_so() {
+    let mut c = Client::connected();
+    let waiting = c.block();
+    c.pair
+        .server_conn()
+        .recv_stream(c.stream_id)
+        .stop(quinn_proto::VarInt::from_u32(0))
+        .unwrap();
+    c.pair.step();
+    dispatch_stream_events(&mut c.pair.client, &mut c.streams);
+
+    let answer = waiting.try_recv().expect("the writer is answered");
+    let err = answer.expect_err("with the stop");
+    assert_eq!(
+        (err.kind(), err.to_string()),
+        (io::ErrorKind::BrokenPipe, "stream_stopped".into())
+    );
+}
+
+// A connection lost under a stream tells that stream's reader the connection's
+// own account, not a clean end.
+#[test]
+fn a_lost_connection_tells_every_reader_why() {
+    let mut c = Client::connected();
+    let now = c.pair.now();
+    c.pair
+        .server_conn()
+        .close(now, quinn_proto::VarInt::from_u32(9), "bye".into());
+    c.pair.step();
+    assert!(
+        dispatch_stream_events(&mut c.pair.client, &mut c.streams),
+        "the driver exits"
+    );
+
+    let err = read_to_end(&c);
+    assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
+    assert!(err.to_string().starts_with("connection_lost: "), "{err}");
 }
 
 /// One connection carrying a stream whose reader has stopped, and one other
@@ -175,8 +245,8 @@ fn congested(
     let (slow_tx, slow_rx) = channel::bounded(CHUNK_CHANNEL_DEPTH);
     let (other_tx, other_rx) = channel::bounded(CHUNK_CHANNEL_DEPTH);
     let streams = HashMap::from([
-        (slow, StreamSlot::new(slow_tx)),
-        (other, StreamSlot::new(other_tx)),
+        (slow, StreamSlot::new(slow_tx, EndCell::default())),
+        (other, StreamSlot::new(other_tx, EndCell::default())),
     ]);
 
     let written = peer_writes(&mut pair, slow, frames);
@@ -236,7 +306,8 @@ fn peer_writes(pair: &mut Pair, stream: StreamId, frames: usize) -> Vec<u8> {
 
 const FRAME_LEN: usize = 1024;
 const CONTROL_FRAME: &[u8] = b"control-frame";
-const CONGESTING_FRAMES: usize = 400;
+/// More chunks than a reader's channel holds, inside one stream's window.
+const CONGESTING_FRAMES: usize = 100;
 
 // One reader that stops reading costs its own stream and nothing else. The
 // chunk channel is bounded, and a `send` that waits for room waits on the one
@@ -303,7 +374,7 @@ fn a_suspended_stream_resumes_and_delivers_every_byte_in_order() {
     );
 
     let mut read: Vec<u8> = Vec::new();
-    // Generously more passes than the 400 chunks need at 64 a pass, so a
+    // Generously more passes than the chunks need at 64 a pass, so a
     // stream that stops resuming fails on what arrived rather than by hanging.
     for _ in 0..CONGESTING_FRAMES {
         while let Ok(chunk) = slow_rx.try_recv() {
@@ -325,6 +396,52 @@ fn a_suspended_stream_resumes_and_delivers_every_byte_in_order() {
         c.streams[&c.slow].held_chunk.is_none(),
         "nothing stays held once the reader has caught up"
     );
+}
+
+/// Fill `stream` from the peer until it will take no more, stepping as it goes
+/// so every byte lands on this side, where nothing reads it. Answers how many
+/// bytes the stream took.
+fn fill_from_peer(pair: &mut Pair, stream: StreamId) -> usize {
+    let block = vec![0u8; 64 * 1024];
+    let (mut total, mut refused) = (0, 0);
+    while refused < 50 {
+        match pair.server_conn().send_stream(stream).write(&block) {
+            Ok(n) => (total, refused) = (total + n, 0),
+            Err(quinn_proto::WriteError::Blocked) => refused += 1,
+            Err(e) => panic!("the peer's write failed: {e}"),
+        }
+        pair.step();
+    }
+    total
+}
+
+// A reader that stopped holds its stream's unread bytes against the
+// connection's window as well as its own, and a runner's connection carries a
+// control stream and two streams a channel. Two stalled readers must leave the
+// rest of the connection its credit, as two stalled sockets leave a UDS runner's
+// other sockets theirs.
+#[test]
+fn two_stalled_streams_do_not_starve_a_third() {
+    let mut pair = Pair::new();
+    pair.connect();
+    let stalled = [pair.open_stream(), pair.open_stream()];
+    let third = pair.open_stream();
+    for stream in stalled {
+        assert!(
+            fill_from_peer(&mut pair, stream) > 0,
+            "the peer filled a stalled stream"
+        );
+    }
+
+    let wrote = pair.server_conn().send_stream(third).write(CONTROL_FRAME);
+    assert!(
+        matches!(wrote, Ok(n) if n == CONTROL_FRAME.len()),
+        "the third stream has no credit left; the stalled two took it: {wrote:?}"
+    );
+    for _ in 0..20 {
+        pair.step();
+    }
+    assert_eq!(pair.client_reads(third), CONTROL_FRAME.len());
 }
 
 /// A reader already waiting on an empty channel has to wake the driver when a
@@ -570,12 +687,7 @@ mod reader_wake {
             let chunks = c.read_rx.clone();
             let poll = Poll::new().expect("a poll");
             let waker = Arc::new(Waker::new(poll.registry(), WAKER_TOKEN).expect("a waker"));
-            let reader = ChannelReader {
-                rx: c.read_rx.clone(),
-                buf: Bytes::new(),
-                read_timeout: None,
-                waker: Some(Arc::clone(&waker)),
-            };
+            let reader = c.reader(None, Some(Arc::clone(&waker)));
             let (commands, commands_rx) = channel::unbounded();
             let (report, progress) = (Arc::new(Published::default()), Arc::default());
             let (published, read) = (Arc::clone(&report), Arc::clone(&progress));

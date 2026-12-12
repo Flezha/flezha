@@ -445,11 +445,7 @@ impl<T: Transport> DriverLoop<T> {
                     *state.owner.lock().unwrap() = new_owner;
                 }
             }
-            ServerCommand::Shutdown => {
-                self.transport.shutdown(&mut self.streams);
-                self.streams.clear();
-                return true;
-            }
+            ServerCommand::Shutdown => return self.shut_down(),
         }
         false
     }
@@ -543,6 +539,18 @@ impl<T: Transport> DriverLoop<T> {
         if let Some(owner) = owner {
             send_closed_msg(owner, id, &reason);
         }
+    }
+
+    /// Close the server down and tell every owner its stream ended: otherwise
+    /// the controller holds a stopped server's runners as connected until
+    /// their liveness runs out.
+    fn shut_down(&mut self) -> bool {
+        self.transport.shutdown(&mut self.streams);
+        let ids: Vec<u64> = self.streams.keys().copied().collect();
+        for id in ids {
+            self.report_and_release(id, CloseReason::ConnectionClosed);
+        }
+        true
     }
 
     fn release(&mut self, id: u64, ended: Ended) {

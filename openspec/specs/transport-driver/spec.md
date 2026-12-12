@@ -8,9 +8,7 @@ reached through one send gate that holds the sender rather than discarding frame
 reports bytes it did not accept. Every decode path enforces a maximum frame length before allocating
 from an untrusted length prefix, a frame too large to describe is refused at encode, and a frame
 that cannot be read ends the stream on both sides, counted and logged.
-
 ## Requirements
-
 ### Requirement: One driver loop serves every server transport
 
 The transport server driver SHALL be one loop implemented once, and a transport SHALL
@@ -63,6 +61,14 @@ The NIF's client read path SHALL report a close for a stream whose peer ended it
 while the rest of the connection lives on: one stream ending is that stream's close, and
 its reader SHALL NOT wait for the whole connection to die before it hears it.
 
+The runner's QUIC client SHALL hand each stream's reader the reason its stream ended, from the
+same declared set, and SHALL NOT end a reader with no reason. A peer's reset SHALL read as a
+stream reset, not as a closed connection. A peer's stop-sending on a stream's send half SHALL
+end that half on both the client and the controller's driver, with a declared reason, so no
+writer keeps buffering into a window that will not open. A failed read of a stream SHALL end
+that stream with a declared reason and SHALL release its slot. No QUIC stream event SHALL be
+ignored by a catch-all arm.
+
 #### Scenario: A peer ending the stream reads the same over every transport
 
 - **WHEN** a connected peer ends a stream cleanly over UDS and, separately, over QUIC
@@ -90,6 +96,18 @@ its reader SHALL NOT wait for the whole connection to die before it hears it.
   the stream's owner
 - **AND** the client SHALL NOT take the end of that one stream as the loss of the
   connection
+
+#### Scenario: A reset reads as a reset on both sides
+
+- **WHEN** the controller resets a stream of a live QUIC runner connection
+- **THEN** the controller logs the close as a stream reset and the runner's reader of that
+  stream receives the stream-reset reason, not the closed-connection reason
+
+#### Scenario: A stop-sending ends the writer's half
+
+- **WHEN** one side of a QUIC stream sends stop-sending for it
+- **THEN** the other side ends that stream's send half with the declared stop reason and holds no
+  further bytes for it
 
 ### Requirement: Controller-to-runner transport send buffer is bounded
 
@@ -342,3 +360,26 @@ SHALL be delivered.
 - **WHEN** frames within the limit, with and without metadata, arrive split across reads
 - **THEN** the controller delivers each frame whole and unchanged, exactly as before the decoder
   was shared
+
+### Requirement: A transport's read SHALL take at most one chunk per turn
+
+Every server transport's read SHALL take at most one read chunk from one stream per call, as the
+driver's transport contract states, and SHALL leave the rest on the wire. For QUIC that keeps the
+unread bytes inside the stream's flow-control window, so a peer that writes faster than the
+controller frames is slowed by the protocol. The driver's read buffer SHALL NOT grow by more than
+one chunk per call on any transport. A finish or a reset that the same call sees SHALL be
+reported by that call.
+
+#### Scenario: A fast QUIC writer is held by its window
+
+- **GIVEN** a QUIC runner stream whose controller-side frames are taken slower than the runner
+  writes them
+- **WHEN** the runner writes far more than one stream window
+- **THEN** the controller's read buffer for that stream never exceeds one chunk beyond what was
+  framed, and the runner's writes wait on flow control
+
+#### Scenario: An end seen with data is not lost
+
+- **WHEN** one QUIC read call takes a chunk and sees the stream's finish in the same call
+- **THEN** that call delivers the chunk and reports the close
+

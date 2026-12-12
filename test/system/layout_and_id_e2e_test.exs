@@ -89,6 +89,9 @@ defmodule FlezhaTest.System.LayoutAndIdE2ETest do
   end
 
   describe "the id the controller mints is the id the socket carries" do
+    # The per-runner socket files are the socket transport's layout.
+    @describetag transport: :uds
+
     test "a runner under a long namespace opens the socket its own id names" do
       runner_id = NodeTestHelper.start_runner(@long_namespace)
       on_exit(fn -> NodeTestHelper.stop_runner(@long_namespace, runner_id) end)

@@ -6,9 +6,11 @@
 use std::io;
 use std::sync::Arc;
 
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::{verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::pem::{self, PemObject};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::RootCertStore;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::{DigitallySignedStruct, RootCertStore, SignatureScheme};
 
 /// Read a PEM certificate chain. Errors on unreadable/undecodable input;
 /// an empty chain is the caller's policy question, not an IO error.
@@ -89,21 +91,22 @@ pub fn build_quic_server_config(
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
         builder.with_client_cert_verifier(verifier)
     };
-    let mut server_crypto = builder
+    let server_crypto = builder
         .with_single_cert(certs, key)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    server_crypto.alpn_protocols = vec![b"flezha".to_vec()];
+    quic_server_config(server_crypto)
+}
 
-    let quic_server_config = quinn_proto::crypto::rustls::QuicServerConfig::try_from(server_crypto)
+/// A server's TLS posture as a QUIC server config: the `flezha` ALPN and the
+/// transport settings both ends run.
+pub(crate) fn quic_server_config(
+    mut crypto: rustls::ServerConfig,
+) -> io::Result<quinn_proto::ServerConfig> {
+    crypto.alpn_protocols = vec![b"flezha".to_vec()];
+    let crypto = quinn_proto::crypto::rustls::QuicServerConfig::try_from(crypto)
         .map_err(io::Error::other)?;
-    let mut server_config = quinn_proto::ServerConfig::with_crypto(Arc::new(quic_server_config));
-
-    // The client's transport settings, plus enough bidi streams for control +
-    // data streams.
-    let mut transport = super::quic::transport_config();
-    transport.max_concurrent_bidi_streams(128u32.into());
-    server_config.transport_config(Arc::new(transport));
-
+    let mut server_config = quinn_proto::ServerConfig::with_crypto(Arc::new(crypto));
+    server_config.transport_config(Arc::new(super::quic::transport_config()));
     Ok(server_config)
 }
 
@@ -128,12 +131,31 @@ fn load_client_identity(
 }
 
 /// The client's TLS posture, and the mirror of [`build_quic_server_config`]:
-/// the CA the server is verified against, the client identity for mutual TLS
-/// when its pair is on disk (the server requires it by default), and the
-/// `flezha` ALPN.
-pub(crate) fn build_quic_client_crypto(ca_cert_path: &str) -> io::Result<rustls::ClientConfig> {
-    let root_store = load_root_store(ca_cert_path)?;
-    let builder = rustls::ClientConfig::builder().with_root_certificates(root_store);
+/// the trust anchor the server is verified against, or none when the runner
+/// switched that check off; the client identity for mutual TLS when its pair is
+/// on disk (the server requires it by default); and the `flezha` ALPN.
+/// The runner's TLS posture as a QUIC client config: the crypto
+/// `build_quic_client_crypto` builds and the transport settings both ends run.
+pub(crate) fn quic_client_config(trust: Option<&str>) -> io::Result<quinn_proto::ClientConfig> {
+    let crypto =
+        quinn_proto::crypto::rustls::QuicClientConfig::try_from(build_quic_client_crypto(trust)?)
+            .map_err(io::Error::other)?;
+    let mut config = quinn_proto::ClientConfig::new(Arc::new(crypto));
+    config.transport_config(Arc::new(super::quic::transport_config()));
+    Ok(config)
+}
+
+pub(crate) fn build_quic_client_crypto(trust: Option<&str>) -> io::Result<rustls::ClientConfig> {
+    let builder = match trust {
+        Some(ca_cert_path) => {
+            rustls::ClientConfig::builder().with_root_certificates(load_root_store(ca_cert_path)?)
+        }
+        None => rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AnyChain(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            )))),
+    };
 
     let client_cert_path = super::config::quic_client_cert_path();
     let client_key_path = super::config::quic_client_key_path();
@@ -147,3 +169,58 @@ pub(crate) fn build_quic_client_crypto(ca_cert_path: &str) -> io::Result<rustls:
     crypto.alpn_protocols = vec![b"flezha".to_vec()];
     Ok(crypto)
 }
+
+/// A server check that takes any certificate chain but still requires the
+/// handshake to be signed by that certificate's key, so the connection stays
+/// encrypted to whoever answered and a replayed certificate is refused.
+#[derive(Debug)]
+struct AnyChain(Arc<rustls::crypto::CryptoProvider>);
+
+impl ServerCertVerifier for AnyChain {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+#[cfg(test)]
+#[path = "tls_tests.rs"]
+mod tests;

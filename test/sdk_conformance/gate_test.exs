@@ -704,6 +704,33 @@ defmodule FlezhaTest.SdkConformance.GateTest do
         )
       end
     end
+
+    # A module's runners take its pinned transport or the one its name hashes to,
+    # so every transport the tier covers carries a fair share of the modules.
+    test "the modules share the tier's transports" do
+      transports = FlezhaTest.Tiers.fetch(:system).transports
+
+      split =
+        Enum.frequencies(
+          for {_file, source} <- system_sources(),
+              [_, module] <- [Regex.run(~r/^defmodule ([\w.]+) do/m, source)] do
+            pinned =
+              for {"module", declaration} <- tag_declarations(source),
+                  [_, transport] <- [Regex.run(~r/\btransport: :(\w+)/, declaration)],
+                  do: String.to_existing_atom(transport)
+
+            List.first(pinned) ||
+              FlezhaTest.SystemCase.transport_of(Module.concat([module]), transports)
+          end
+        )
+
+      IO.puts("test/system modules per transport: #{inspect(split)}")
+      total = split |> Map.values() |> Enum.sum()
+
+      for transport <- transports,
+          Map.get(split, transport, 0) * 3 < total,
+          do: fail("#{transport} carries #{Map.get(split, transport, 0)} of #{total} modules")
+    end
   end
 
   describe "connect discovery" do

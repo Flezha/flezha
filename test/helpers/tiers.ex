@@ -103,7 +103,7 @@ defmodule FlezhaTest.Tiers do
       within: nil,
       excluded: true,
       needs: "a peer BEAM this tier boots and stops mid-suite",
-      transports: [:uds],
+      transports: [:uds, :quic],
       doc: "The test tiers",
       self_skip: true
     },

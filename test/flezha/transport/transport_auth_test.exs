@@ -8,13 +8,21 @@ defmodule Flezha.Transport.TransportAuthTest do
   # async: false: writes Application env; the primary Logger; OS environment variables.
   use ExUnit.Case, async: false
 
+  alias Flezha.AuthZ.RunnerProof
   alias Flezha.Boot.Loader
+  alias Flezha.Config
+  alias Flezha.Service.PortPilot
   alias Flezha.Socket.Support
   alias Flezha.State.TestHelpers
   alias Flezha.Transport.CertGenerator
   alias Flezha.Transport.Native
   alias Flezha.Transport.Server
+  alias Flezha.Transport.Stream, as: TStream
   alias FlezhaTest.Helper.AuthTestHelper
+  alias FlezhaTest.Helper.NodeTestHelper
+
+  # What a runner with controller checks switched off says once per start.
+  @runner_auth_off "FLEZHA_TRANSPORT_AUTH=off"
 
   setup do
     File.mkdir_p!(tmp_base())
@@ -423,6 +431,84 @@ defmodule Flezha.Transport.TransportAuthTest do
     end
   end
 
+  describe "the runner transport over QUIC" do
+    test "one authority from the shipped script connects a runner to two controllers" do
+      dir = Path.join(tmp_base(), "runner_ca")
+      script = Path.expand("deploy/dist-tls/make-certs.sh")
+      {_, 0} = System.cmd(script, ["ca", dir], stderr_to_stdout: true)
+
+      # Dialled at the address each certificate names, and at no other name.
+      for name <- ["ctrl-a", "ctrl-b"],
+          do: {_, 0} = System.cmd(script, ["node", dir, name, "--ip", "127.0.0.1"])
+
+      {_, 0} = System.cmd(script, ["client", dir, "runner", "--namespace", "agents"])
+
+      env = [
+        {"FLEZHA_CA_CERT_PATH", Path.join(dir, "ca.pem")},
+        {"FLEZHA_QUIC_CLIENT_CERT", Path.join([dir, "runner", "client.pem"])},
+        {"FLEZHA_QUIC_CLIENT_KEY", Path.join([dir, "runner", "client.key"])}
+      ]
+
+      for name <- ["ctrl-a", "ctrl-b"] do
+        node = Path.join(dir, name)
+
+        listener =
+          {Path.join(node, "node.pem"), Path.join(node, "node.key"), Path.join(dir, "ca.pem")}
+
+        {certificate, _printed} = dial_listener(listener, env)
+        assert RunnerProof.certificate_namespace(certificate) == {:ok, "agents"}
+      end
+    end
+
+    test "with transport auth off on both ends a runner needs no certificate file, and warns" do
+      absent = Path.join(tmp_base(), "absent")
+      listener = {Config.get(:server_cert_path), Config.get(:server_key_path), ""}
+
+      env = [
+        {"FLEZHA_TRANSPORT_AUTH", "off"},
+        {"FLEZHA_CA_CERT_PATH", Path.join(absent, "ca.pem")},
+        {"FLEZHA_QUIC_CLIENT_CERT", Path.join(absent, "client.pem")},
+        {"FLEZHA_QUIC_CLIENT_KEY", Path.join(absent, "client.key")}
+      ]
+
+      {certificate, printed} = dial_listener(listener, env)
+      assert certificate == nil
+      assert NodeTestHelper.occurrences(printed, @runner_auth_off) == 1
+    end
+
+    # A QUIC listener of this test's own, on a free loopback port, asking for a
+    # client certificate under `client_ca` ("" asks for none), and a runner
+    # dialled at it with `env`. Answers the certificate the runner presented and
+    # what the runner had printed.
+    defp dial_listener({cert, key, client_ca}, env) do
+      {:ok, probe} = :gen_udp.open(0, ip: {127, 0, 0, 1})
+      {:ok, port_number} = :inet.port(probe)
+      :ok = :gen_udp.close(probe)
+      address = "127.0.0.1:#{port_number}"
+      {:ok, server} = Native.start_quic_server(address, cert, key, client_ca, self())
+      command = PortPilot.launch_command(:rust, :test, "quic_listener_probe")
+      env = [{"FLEZHA_QUIC_ADDRESSES", address} | env]
+      {runner, _} = NodeTestHelper.open_runner_port(command, transport: :quic, env: env)
+
+      try do
+        receive do
+          {:flz_connection, stream} ->
+            printed = NodeTestHelper.read_port(runner, &(&1 =~ @runner_auth_off), 1_000)
+            {TStream.peer_certificate(stream), printed}
+        after
+          30_000 ->
+            flunk(
+              "the runner never reached the listener; it printed:\n" <>
+                NodeTestHelper.printed(runner)
+            )
+        end
+      after
+        NodeTestHelper.ensure_port_dead(runner)
+        Native.stop_server(server)
+      end
+    end
+  end
+
   describe "cert generator" do
     test "generates a client identity beside the server pair, keys owner-only" do
       cert_dir = Path.join(tmp_base(), "certs")
@@ -448,6 +534,17 @@ defmodule Flezha.Transport.TransportAuthTest do
         # The client leaf carries the clientAuth EKU webpki verifies against.
         assert cert_eku(overrides.client_cert_path) == {1, 3, 6, 1, 5, 5, 7, 3, 2}
         assert cert_eku(overrides.server_cert_path) == {1, 3, 6, 1, 5, 5, 7, 3, 1}
+
+        # A local runner may dial the controller by any name for this host.
+        {:ok, host} = :inet.gethostname()
+
+        assert MapSet.new(cert_extension(overrides.server_cert_path, {2, 5, 29, 17})) ==
+                 MapSet.new([
+                   {:dNSName, ~c"localhost"},
+                   {:dNSName, host},
+                   {:iPAddress, <<127, 0, 0, 1>>},
+                   {:iPAddress, <<1::128>>}
+                 ])
       after
         Enum.each(previous, fn
           {k, nil} -> Application.delete_env(:flezha, k)
@@ -473,13 +570,15 @@ defmodule Flezha.Transport.TransportAuthTest do
       assert File.read!(path) == "key"
     end
 
-    defp cert_eku(pem_path) do
+    defp cert_eku(pem_path), do: pem_path |> cert_extension({2, 5, 29, 37}) |> hd()
+
+    defp cert_extension(pem_path, id) do
       [{:Certificate, der, :not_encrypted}] = :public_key.pem_decode(File.read!(pem_path))
       {:OTPCertificate, tbs, _, _} = :public_key.pkix_decode_cert(der, :otp)
       {:OTPTBSCertificate, _, _, _, _, _, _, _, _, _, exts} = tbs
 
       Enum.find_value(List.wrap(exts), fn
-        {:Extension, {2, 5, 29, 37}, _critical, [oid | _]} -> oid
+        {:Extension, ^id, _critical, value} -> value
         _ -> nil
       end)
     end

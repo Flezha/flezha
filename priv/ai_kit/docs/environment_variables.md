@@ -22,9 +22,9 @@ Runners talk to the controller over one of two transports. The default, Unix
 domain sockets (`uds`), needs nothing set when the runners run on the
 controller's machine: both sides find the socket directory on their own, by the
 [socket-directory ladder](files_and_sockets.md#the-socket-directory-ladder).
-QUIC lets runners on other machines connect over the network; it is
-[experimental: quic](../publishing/maturity.md#quic), and on its first start the controller generates the self-signed
-certificates it needs under `storage/app/certs`.
+QUIC lets runners on other machines connect over the network; on its first
+start the controller generates the self-signed certificates it needs under
+`storage/app/certs`.
 
 Most deployments set nothing here. The settings you are likely to touch:
 
@@ -39,11 +39,11 @@ $ FLEZHA_SOCKET_FILES_PATH=/srv/flezha/sockets ./bin/flz controller start
 
 Notes on the area's variables:
 
-- `FLEZHA_TRANSPORT`: `uds` or `quic` ([experimental: quic](../publishing/maturity.md#quic)); any other value is refused at boot.
-- `FLEZHA_TRANSPORTS`: Comma list validated against the same three names; `quic` is [experimental: quic](../publishing/maturity.md#quic). Default: the value of `FLEZHA_TRANSPORT` (`uds,quic` in test).
+- `FLEZHA_TRANSPORT`: `uds` or `quic`; any other value is refused at boot.
+- `FLEZHA_TRANSPORTS`: Comma list validated against the same three names. Default: the value of `FLEZHA_TRANSPORT` (`uds,quic` in test).
 - `FLEZHA_TRANSPORT_AUTH`: `off`/`false`/`0`/`no` disables peer authentication and is warned on every boot. Default: `true` (required).
-- `FLEZHA_QUIC_LISTEN_ADDRESS`: The address the controller listens on (a runner's dial list is `FLEZHA_QUIC_ADDRESSES`, in [Runner environment variables](runner_environment.md)); [experimental: quic](../publishing/maturity.md#quic). Default: `0.0.0.0:4433` (`:test` derives the port from the run).
-- `FLEZHA_QUIC_CLIENT_CA`: Trust anchor for QUIC client certificates; [experimental: quic](../publishing/maturity.md#quic).
+- `FLEZHA_QUIC_LISTEN_ADDRESS`: The address the controller listens on (a runner's dial list is `FLEZHA_QUIC_ADDRESSES`, in [Runner environment variables](runner_environment.md)). Default: `0.0.0.0:4433` (`:test` derives the port from the run).
+- `FLEZHA_QUIC_CLIENT_CA`: Trust anchor for QUIC client certificates.
 - `FLEZHA_SOCKET_FILES_PATH`: The UDS socket directory. Set, it is used outright; unset, the controller creates the first ladder candidate it can. **At most 60 bytes**: a longer directory refuses the boot, naming the directory, its length and this variable, because a runner's data socket would not fit beside it (see the ladder). Default: resolved by the [socket-directory ladder](files_and_sockets.md#the-socket-directory-ladder).
 - `FLEZHA_SOCKET_DIR_GROUP`: Widens UDS traversal to one named group: the directory becomes `0750` owned by that group, warned on every boot. A group the controller's user does not belong to refuses the boot. Default: unset (owner-only).
 - `FLEZHA_CONCURRENT_CHANNEL_COUNT`: `0` when nothing sets it.

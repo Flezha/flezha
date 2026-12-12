@@ -1,34 +1,32 @@
 defmodule Flezha.Transport.QuicAnnouncementTest do
   @moduledoc """
-  The QUIC transport is experimental (`docs/public/publishing/maturity.md#quic`), and
-  each process that switches it on says so once: the controller when its QUIC
-  listener starts, however many runners connect, and a runner when it selects
-  QUIC, however often it reconnects. A UDS or in-node transport says nothing.
+  What a process on the QUIC transport says of it. The controller's listener and
+  a runner that selects QUIC say nothing about the transport itself. A runner
+  that switched its check of the controller off says so once per start, however
+  often it reconnects.
   """
   # async: false: restarts the controller's transport listeners; the primary Logger.
-  use FlezhaTest.Case, fixtures: [:tmp_dir], async: false
+  use FlezhaTest.Case, async: false
 
   import ExUnit.CaptureLog
 
   alias Flezha.Runner.FleetManager
-  alias Flezha.State.TestHelpers
-  alias Flezha.Transport.{Native, Server}
   alias FlezhaTest.Helper.{NodeTestHelper, Telemetry}
 
-  @controller "[Transport.Server] the QUIC transport is experimental"
-  # Every runner on `flz_core` says it the same way, through its own log, the
-  # Elixir one included.
-  @runner "the QUIC transport is experimental"
+  @auth_off "FLEZHA_TRANSPORT_AUTH=off"
 
   setup do
     ns = "quic_notice_#{System.unique_integer([:positive])}"
     on_exit(fn -> FleetManager.stop_namespace(ns) end)
+    # The suite's primary level is `:error`, which drops a warning before any
+    # capture sees it.
+    on_exit(NodeTestHelper.override_log_level(:warning))
     {:ok, ns: ns}
   end
 
   defp restart_listener(transport) do
-    :ok = Supervisor.terminate_child(Flezha.Supervisor, {Server, transport})
-    {:ok, _} = Supervisor.restart_child(Flezha.Supervisor, {Server, transport})
+    NodeTestHelper.stop_listener(node(), transport)
+    NodeTestHelper.start_listener(node(), transport)
   end
 
   defp start_runner(ns, opts) do
@@ -54,69 +52,36 @@ defmodule Flezha.Transport.QuicAnnouncementTest do
     output_until_exit(port)
   end
 
-  describe "the controller" do
-    # The suite's primary level is `:error`, which drops a warning before any
-    # capture sees it.
-    setup do
-      on_exit(NodeTestHelper.override_log_level(:warning))
-    end
+  test "a QUIC listener and a QUIC runner say nothing about the transport", %{ns: ns} do
+    {port, log} =
+      with_log(fn ->
+        restart_listener(:quic)
+        start_runner(ns, transport: :quic, runtime: :rust)
+      end)
 
-    test "a QUIC listener announces once while several runners connect, and so does each runner",
-         %{ns: ns} do
-      {ports, log} =
-        with_log(fn ->
-          restart_listener(:quic)
-          for _ <- 1..3, do: start_runner(ns, transport: :quic, runtime: :rust)
-        end)
-
-      assert NodeTestHelper.occurrences(log, @controller) == 1
-      assert log =~ "docs/public/publishing/maturity.md#quic"
-
-      for port <- ports do
-        out = NodeTestHelper.read_port(port, &String.contains?(&1, @runner))
-        assert out =~ "#{@runner}: its settings and behaviour may change drastically"
-      end
-    end
-
-    # A second listener on a private directory: restarting the controller's own
-    # would drop the suite's runners onto a reconnect they print to stderr.
-    test "a UDS listener announces nothing", %{tmp: dir} do
-      restore = TestHelpers.override_env(:socket_files_path, dir)
-      on_exit(restore)
-
-      {_, log} =
-        with_log(fn ->
-          {:ok, listener} = GenServer.start(Server, {:uds, nil})
-          restore.()
-          {:ok, socket} = Native.control_socket_path_in(dir)
-          assert File.exists?(socket)
-          :ok = GenServer.stop(listener)
-        end)
-
-      assert NodeTestHelper.occurrences(log, @controller) == 0
-    end
+    out = stop_and_read(port)
+    refute log =~ ~r/experimental/i
+    refute out =~ ~r/experimental/i
   end
 
-  describe "a runner" do
-    test "an Elixir runner over QUIC announces once across a reconnect", %{ns: ns} do
-      port =
-        start_runner(ns,
-          transport: :quic,
-          runtime: :elixir,
-          env: [{"FLEZHA_RECONNECT_MAX_BACKOFF_MS", "5"}]
-        )
-
-      Telemetry.capture([:flezha, :runner, :connected],
-        as: :connected,
-        filter: &(&1.namespace == ns)
+  test "a runner with controller checks off warns once across a reconnect", %{ns: ns} do
+    port =
+      start_runner(ns,
+        transport: :quic,
+        runtime: :elixir,
+        env: [{"FLEZHA_RECONNECT_MAX_BACKOFF_MS", "5"}, {"FLEZHA_TRANSPORT_AUTH", "off"}]
       )
 
-      # The listener's shutdown closes every connection it holds.
-      restart_listener(:quic)
-      assert_receive {:connected, _, _}, 60_000
+    Telemetry.capture([:flezha, :runner, :connected],
+      as: :connected,
+      filter: &(&1.namespace == ns)
+    )
 
-      out = stop_and_read(port)
-      assert NodeTestHelper.occurrences(out, @runner) == 1
-    end
+    # The listener's shutdown closes every connection it holds.
+    restart_listener(:quic)
+    assert_receive {:connected, _, _}, 60_000
+
+    out = stop_and_read(port)
+    assert NodeTestHelper.occurrences(out, @auth_off) == 1
   end
 end

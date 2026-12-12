@@ -39,12 +39,12 @@ flowchart TB
 Dotted lines are Unix domain sockets, which stay on one machine. The solid
 line is the controllers clustering ([`clustering.md`](clustering.md)).
 
-**QUIC is the other transport, and it is [experimental: quic](../../publishing/maturity.md#quic).**
+**QUIC is the other transport.**
 It lets a runner cross a machine boundary: `FLEZHA_TRANSPORT=quic` plus
 `FLEZHA_QUIC_ADDRESSES`, a comma separated list of names or addresses, port
 4433 by default. It needs certificates on both ends
-([`authorization.md`](../core/authorization.md)) and is far less exercised than the
-socket. Prefer the socket.
+([`authorization.md`](../core/authorization.md)). On one machine the socket is
+simpler.
 
 Each entry of `FLEZHA_QUIC_ADDRESSES` is a name or a literal address with an
 optional port. Each entry is resolved through DNS on every connection attempt,
@@ -53,8 +53,10 @@ reconfiguration, and an entry that fails to resolve is one failed candidate
 rather than a fatal error. A runner that has connected once dials that
 address first on later attempts, and orders the other candidates randomly, so
 a fleet-wide restart does not converge on one node. Reconnecting to the same
-controller only moves the binding; reconnecting to another leaves the previous
-controller's relays stranded until its own convergence loop heals them.
+controller only moves the binding. When the runner reconnects to another, the
+controller it left stops serving its factories once
+`FLEZHA_GROUP_WITHDRAW_GRACE_MS` passes without it, and their relays move to a
+controller the runner now reaches, with their state.
 `FLEZHA_QUIC_ADDRESS` is retired and not aliased: set alone, it refuses the
 start, naming the replacement. The controller's own listen address is
 `FLEZHA_QUIC_LISTEN_ADDRESS`.
@@ -340,7 +342,7 @@ onto it again.
 ## Limits and gotchas
 
 - **Socket transport is one machine.** A runner on another machine needs a
-  controller of its own there, or the QUIC transport ([experimental: quic](../../publishing/maturity.md#quic)).
+  controller of its own there, or the QUIC transport.
 - **Short paths.** The socket directory is capped at 60 bytes.
 - **Different users need a shared group** (`FLEZHA_SOCKET_DIR_GROUP`); the
   directory is not opened wider than `0750`.

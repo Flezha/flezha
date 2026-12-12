@@ -1,5 +1,7 @@
 //! The QUIC peers tests drive against: [`Pair`], a client and server
-//! exchanging datagrams in memory with no socket, thread or clock, and
+//! exchanging datagrams in memory with no socket or thread, on a clock of its
+//! own that only a step moves, so what one step delivers does not depend on how
+//! busy the machine is; and
 //! [`SocketPeer`], the least controller a real [`super::quic::QuicClient`]
 //! can dial.
 //!
@@ -27,6 +29,8 @@ use super::quic::{expire_timer, transport_config};
 use super::tls::build_quic_server_config;
 
 const CLIENT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40001);
+/// How far one [`Pair::step`] moves the pair's clock.
+const TICK: Duration = Duration::from_millis(1);
 const SERVER_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40002);
 
 /// The repo's development certificates, which both endpoints below use.
@@ -66,6 +70,10 @@ pub struct Pair {
     client_ch: ConnectionHandle,
     pub client: quinn_proto::Connection,
     pub server: Option<(ConnectionHandle, quinn_proto::Connection)>,
+    /// The time both ends are told it is. Never read off the wall clock after
+    /// the start: quinn paces its sends by the round trips it measures, and a
+    /// test preempted between steps would otherwise measure its own delay.
+    now: Instant,
 }
 
 impl Pair {
@@ -77,8 +85,9 @@ impl Pair {
             true,
             None,
         );
+        let now = Instant::now();
         let (client_ch, client) = client_ep
-            .connect(Instant::now(), client_config(), SERVER_ADDR, "localhost")
+            .connect(now, client_config(), SERVER_ADDR, "localhost")
             .unwrap();
         Pair {
             client_ep,
@@ -86,18 +95,26 @@ impl Pair {
             client_ch,
             client,
             server: None,
+            now,
         }
     }
 
     /// The server connection, once the handshake has produced one.
+    /// The time the pair's clock last moved to.
+    pub fn now(&self) -> Instant {
+        self.now
+    }
+
     pub fn server_conn(&mut self) -> &mut quinn_proto::Connection {
         &mut self.server.as_mut().expect("server connection").1
     }
 
-    /// One round of the exchange: every datagram either side has to send is
-    /// delivered to the other, endpoint events are pumped, timers fire.
+    /// One round of the exchange, one [`TICK`] after the last: every datagram
+    /// either side has to send is delivered to the other, endpoint events are
+    /// pumped, timers fire.
     pub fn step(&mut self) {
-        let now = Instant::now();
+        self.now += TICK;
+        let now = self.now;
         expire_timer(&mut self.client, now);
         if let Some((_, conn)) = self.server.as_mut() {
             expire_timer(conn, now);
@@ -259,16 +276,21 @@ impl SocketPeer {
             );
         }
 
+        let mut config = server_config();
+        let mut transport = transport_config();
+        transport.max_concurrent_bidi_streams(max_bidi_streams.into());
+        config.transport_config(Arc::new(transport));
+        SocketPeer::serving(config)
+    }
+
+    /// Listen on the loopback with `config`, the lever when what is under test
+    /// is the certificate the peer presents.
+    pub fn serving(config: ServerConfig) -> SocketPeer {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind the peer socket");
         socket
             .set_read_timeout(Some(Duration::from_millis(20)))
             .expect("arm the peer's read deadline");
         let addr = socket.local_addr().expect("the peer's address");
-
-        let mut config = server_config();
-        let mut transport = transport_config();
-        transport.max_concurrent_bidi_streams(max_bidi_streams.into());
-        config.transport_config(Arc::new(transport));
 
         let gone = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&gone);
