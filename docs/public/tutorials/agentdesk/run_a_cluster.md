@@ -1,9 +1,10 @@
 # Run a cluster
 
-On this page you add a second controller and its runner, stop them as if their
-machine went down, and see their sessions carry on on the first.
-`cluster.yaml` in the agentdesk folder adds the second controller, a runner for
-it, and a PostgreSQL database both keep a copy of their state in.
+On this page you add a second controller and a second runner, stop the second
+controller as if its machine went down, and see the runner and the sessions
+carry on on the first. `cluster.yaml` in the agentdesk folder adds the second
+controller, a runner that lists both controllers, and a PostgreSQL database
+both keep a copy of their state in.
 [Clustering](../clustering.html) explains how controllers form a cluster
 and hand work over.
 
@@ -35,25 +36,32 @@ Cluster status for namespace 'agents':
   Relay health: suspended=3, healthy=2
 ```
 
-> Stop the second controller and its runner, as if their machine were shut down.
+> Stop the second controller, as if its machine were shut down.
 > {: .step}
 
 ```sh
-$ docker compose stop controller-2 runner-2
+$ docker compose stop controller-2
+$ flz runner list --namespace agents
 $ flz relay list --namespace agents
 ```
 
 ```output
-  RELAY                          HEALTH      PARTS   NODE                  RUNNER
-  anna                              suspended   -       flezha@controller.agentdeskagents_c8cade00c78f
-  bob                               suspended   -       flezha@controller.agentdeskagents_c8cade00c78f
-  carol                             suspended   -       flezha@controller.agentdeskagents_c8cade00c78f
+  RUNNER                            PID      NODE                  CONNECTED AT          LATE
+  agents_0c0799f18b60               -        flezha@controller.agentdesk2026-12-12T12:37:01Z  no
+  agents_438ed476e6d5               -        flezha@controller.agentdesk2026-12-12T12:38:07Z  no
+
+  RELAY                             HEALTH      PARTS   NODE                  RUNNER
+  anna                              suspended   -       flezha@controller.agentdesk(none)
+  bob                               suspended   -       flezha@controller.agentdesk(none)
+  carol                             suspended   -       flezha@controller.agentdesk(none)
   dave                              suspended   -       flezha@controller.agentdesk(none)
-  gateway                           healthy     -       flezha@controller.agentdeskagents_c8cade00c78f
+  gateway                           healthy     -       flezha@controller.agentdeskagents_0c0799f18b60
 ```
 
-The stop drains the second controller, which takes about a minute. Everything
-it ran is on the first controller now.
+The stop drains the second controller, which takes a few seconds. Both
+runners are on the first controller now: `runner-2` connects to one of the two
+controllers it lists, and to the other when that one stops. Everything the
+second controller ran is on the first.
 
 > Send Anna a message, and Dave one over HTTP.
 > {: .step}

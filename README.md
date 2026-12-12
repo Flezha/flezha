@@ -21,6 +21,11 @@ it as many small, independent pieces in parallel, on one machine or across
 several, keeps each piece's state on disk, and when a process or a machine fails,
 starts the work again elsewhere and carries on from where it stopped.
 
+Flezha runs as one system across several controllers: each controller hosts part
+of the relays, a relay moves with its state when its controller stops, and
+runners attach on the controller's machine or over the network
+([Clustering](docs/public/topics/deploying/clustering.md)).
+
 ## What you can build
 
 The same building blocks carry many shapes of data processing:

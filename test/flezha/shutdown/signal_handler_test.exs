@@ -282,5 +282,36 @@ defmodule Flezha.Shutdown.SignalHandlerTest do
       assert out =~ "forced halt requested via third sigterm"
       refute out =~ "NEVER_HALTED"
     end
+
+    # `flz controller stop` stops the node from its request's process, which
+    # the CLI handler kills once stopping the transports closes the request's
+    # stream. The stand-in supervisor kills it when asked to stop a transport.
+    test "a stop whose caller is killed as the transports stop still stops the VM" do
+      {out, code} =
+        run_in_fresh_beam("""
+        :ok = Application.load(:flezha)
+        spawn(fn ->
+          Process.register(self(), Flezha.Supervisor)
+          serve = fn serve ->
+            receive do
+              {:"$gen_call", from, {:terminate_child, _id}} ->
+                Process.exit(Process.whereis(:stop_caller), :kill)
+                GenServer.reply(from, :ok)
+                serve.(serve)
+            end
+          end
+          serve.(serve)
+        end)
+        spawn(fn ->
+          Process.register(self(), :stop_caller)
+          Flezha.Shutdown.Coordinator.shutdown_and_stop(:cli, [], fn _outcome -> :ok end)
+        end)
+        Process.sleep(10_000)
+        IO.puts("NEVER_STOPPED")
+        """)
+
+      assert code == 0, "expected a clean :init.stop(), got #{code}: #{out}"
+      refute out =~ "NEVER_STOPPED"
+    end
   end
 end

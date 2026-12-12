@@ -310,6 +310,13 @@ $ go build
 $ docker compose up -d --build --wait
 ```
 
+The runner reaches the controller over the network, with QUIC at
+`controller:4433`, the address `compose.yaml` gives it. Both run on this
+machine, so `compose.yaml` turns the certificate checks off, and each warns
+about that when it starts.
+[Connecting a runner](../connecting_a_runner.html) covers the socket, and QUIC
+with certificates.
+
 > Make `flz` the CLI inside the controller's container, for this shell, and ask for the runner.
 > {: .step}
 
@@ -323,7 +330,7 @@ Fetching runners for namespace 'agents'...
 Runners in namespace 'agents':
 
   RUNNER                            PID      NODE                  CONNECTED AT          LATE
-  agents_33173e7dbe13               -        flezha@controller.agentdesk2026-10-18T09:20:41Z  no
+  agents_eb83eeb03e16               -        flezha@127.0.0.1      2026-12-12T03:30:26Z  no
 ```
 
 > Start a session for Anna, and send it two messages.

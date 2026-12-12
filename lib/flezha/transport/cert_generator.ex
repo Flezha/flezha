@@ -2,8 +2,8 @@ defmodule Flezha.Transport.CertGenerator do
   @moduledoc """
   Generates self-signed TLS certificates for QUIC transport.
 
-  Creates a CA certificate, server certificate, and server key
-  in the configured cert directory on first run.
+  Creates a CA certificate, a server pair and a client pair at their
+  configured paths when none of them exists yet.
   """
 
   alias Flezha.Config
@@ -14,48 +14,41 @@ defmodule Flezha.Transport.CertGenerator do
   @validity_days 365 * 10
 
   def ensure_certs do
-    ca_cert_path = Config.get(:ca_cert_path)
-
-    server_cert_path =
-      Config.get(:server_cert_path)
-
-    server_key_path = Config.get(:server_key_path)
-
-    client_cert_path =
-      Config.get(:client_cert_path)
-
-    client_key_path = Config.get(:client_key_path)
-
-    paths = [ca_cert_path, server_cert_path, server_key_path, client_cert_path, client_key_path]
-
-    if Enum.all?(paths, &File.exists?/1) do
-      Logger.info("QUIC certificates already exist, skipping generation.")
-      :ok
-    else
-      # The CA private key is never persisted, so a set missing any member
-      # (typically the client pair, on an upgrade from a server-only layout)
-      # is regenerated whole — a partial set cannot be extended.
-      Logger.info("Generating self-signed certificates for QUIC transport...")
-
-      generate_certs(
-        ca_cert_path,
-        server_cert_path,
-        server_key_path,
-        client_cert_path,
-        client_key_path
+    paths =
+      Enum.map(
+        [:ca_cert_path, :server_cert_path, :server_key_path, :client_cert_path, :client_key_path],
+        &Config.get/1
       )
+
+    # The CA key is never kept, so a partial set cannot be completed, and a
+    # file that exists may be one the operator provided: only an empty set is
+    # generated.
+    case Enum.reject(paths, &File.exists?/1) do
+      [] ->
+        Logger.info("QUIC certificates already exist, skipping generation.")
+
+      ^paths ->
+        Logger.info("Generating self-signed certificates for QUIC transport...")
+        generate_certs(paths)
+
+      missing ->
+        Logger.info(
+          "QUIC certificates partly present, none generated so no file is replaced; missing: " <>
+            Enum.join(missing, ", ")
+        )
     end
+
+    :ok
   end
 
   defp generate_certs(
-         ca_cert_path,
-         server_cert_path,
-         server_key_path,
-         client_cert_path,
-         client_key_path
+         [ca_cert_path, server_cert_path, server_key_path, client_cert_path, client_key_path] =
+           paths
        ) do
-    cert_dir = Path.dirname(ca_cert_path)
-    :ok = Layout.claim(:certs)
+    paths
+    |> Enum.map(&Path.dirname/1)
+    |> Enum.uniq()
+    |> Enum.each(&(:ok = Layout.claim(:certs, &1)))
 
     # Generate CA key pair
     ca_key = :public_key.generate_key({:rsa, 2048, 65_537})
@@ -80,8 +73,7 @@ defmodule Flezha.Transport.CertGenerator do
     File.write!(client_cert_path, pem_encode_cert(client_cert))
     write_private!(client_key_path, &:file.write(&1, pem_encode_key(client_key)))
 
-    Logger.info("QUIC certificates generated at #{cert_dir}/")
-    :ok
+    Logger.info("QUIC certificates generated at #{Path.dirname(ca_cert_path)}/")
   end
 
   @doc false

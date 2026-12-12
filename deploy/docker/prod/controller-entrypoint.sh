@@ -149,6 +149,13 @@ on_term() {
 }
 trap on_term TERM INT
 
-# wait returns 128+signo when interrupted; that's not a failure for us.
+# A trapped signal interrupts wait while the controller is still stopping.
+# Waiting again lets it finish: when this script exits, everything left in the
+# container is killed, and a killed controller sends its QUIC runners no close.
 wait "$AGENT_PID"
-exit $?
+status=$?
+while kill -0 "$AGENT_PID" 2>/dev/null; do
+  wait "$AGENT_PID"
+  status=$?
+done
+exit $status

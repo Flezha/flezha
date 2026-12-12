@@ -16,6 +16,13 @@
 - A controller whose listener stops lets go of the runners it held at once, so their relays
   move to the controller they reconnect to after `FLEZHA_GROUP_WITHDRAW_GRACE_MS`, rather than
   after their liveness runs out.
+- The docs say Flezha runs as one system across several controllers. "Connecting a runner"
+  teaches the socket and QUIC side by side, QUIC first without certificates and then with
+  certificates from `make-certs.sh`, and how a runner moves to another controller.
+- The agentdesk tutorial connects its runner over QUIC from its first page, and its cluster
+  page shows a runner moving to the other controller when its own stops.
+- An Elixir runner started without the `transport:` option takes `FLEZHA_TRANSPORT`, as the
+  other SDKs do, and UDS when it is unset.
 
 ### Added
 
@@ -31,6 +38,14 @@
 - A fast QUIC writer no longer grows the controller's read buffer past one chunk, and two
   stalled streams no longer take the flow-control credit every other stream of the
   connection needs.
+- A controller given its own QUIC server certificate no longer writes a generated set over it
+  when one of its other certificate files is missing: it generates only when none exists, and
+  a set split over several folders no longer stops the boot.
+- `flz controller stop`, and so a container's SIGTERM, ends the controller again. It used to
+  stop answering and leave the VM running until it was killed, and a runner on QUIC then waited
+  out its idle timeout before it reconnected.
+- A runner on QUIC that stops, or replaces its connection, closes the connection, so its
+  controller moves its relays at once instead of after the idle timeout.
 
 ## 0.1.1 (2026-11-04)
 

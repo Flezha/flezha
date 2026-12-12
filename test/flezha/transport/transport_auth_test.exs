@@ -512,19 +512,9 @@ defmodule Flezha.Transport.TransportAuthTest do
   describe "cert generator" do
     test "generates a client identity beside the server pair, keys owner-only" do
       cert_dir = Path.join(tmp_base(), "certs")
+      overrides = cert_paths(cert_dir, cert_dir)
 
-      overrides = %{
-        ca_cert_path: Path.join(cert_dir, "ca.pem"),
-        server_cert_path: Path.join(cert_dir, "server.pem"),
-        server_key_path: Path.join(cert_dir, "server.key"),
-        client_cert_path: Path.join(cert_dir, "client.pem"),
-        client_key_path: Path.join(cert_dir, "client.key")
-      }
-
-      previous = Enum.map(overrides, fn {k, _} -> {k, Application.get_env(:flezha, k)} end)
-      Enum.each(overrides, fn {k, v} -> Application.put_env(:flezha, k, v) end)
-
-      try do
+      with_cert_paths(overrides, fn ->
         :ok = CertGenerator.ensure_certs()
 
         Enum.each(overrides, fn {_k, path} -> assert File.exists?(path) end)
@@ -545,12 +535,33 @@ defmodule Flezha.Transport.TransportAuthTest do
                    {:iPAddress, <<127, 0, 0, 1>>},
                    {:iPAddress, <<1::128>>}
                  ])
-      after
-        Enum.each(previous, fn
-          {k, nil} -> Application.delete_env(:flezha, k)
-          {k, v} -> Application.put_env(:flezha, k, v)
-        end)
-      end
+      end)
+    end
+
+    test "writes each member into its own folder" do
+      overrides = cert_paths(Path.join(tmp_base(), "server"), Path.join(tmp_base(), "client"))
+
+      with_cert_paths(overrides, fn ->
+        :ok = CertGenerator.ensure_certs()
+        Enum.each(overrides, fn {_k, path} -> assert File.exists?(path) end)
+      end)
+    end
+
+    test "leaves a partial set as it is, so a provided server pair is never replaced" do
+      cert_dir = Path.join(tmp_base(), "certs")
+      overrides = cert_paths(cert_dir, cert_dir)
+      File.mkdir_p!(cert_dir)
+      File.write!(overrides.server_cert_path, "provided cert")
+      File.write!(overrides.server_key_path, "provided key")
+
+      with_cert_paths(overrides, fn ->
+        :ok = CertGenerator.ensure_certs()
+
+        assert File.read!(overrides.server_cert_path) == "provided cert"
+        assert File.read!(overrides.server_key_path) == "provided key"
+        refute File.exists?(overrides.ca_cert_path)
+        refute File.exists?(overrides.client_cert_path)
+      end)
     end
 
     test "a key file is owner-only before its first byte is written" do
@@ -568,6 +579,30 @@ defmodule Flezha.Transport.TransportAuthTest do
       assert_received {:mode_at_write, 0o600, 0}
       assert mode_bits(path) == 0o600
       assert File.read!(path) == "key"
+    end
+
+    defp cert_paths(server_dir, client_dir) do
+      %{
+        ca_cert_path: Path.join(server_dir, "ca.pem"),
+        server_cert_path: Path.join(server_dir, "server.pem"),
+        server_key_path: Path.join(server_dir, "server.key"),
+        client_cert_path: Path.join(client_dir, "client.pem"),
+        client_key_path: Path.join(client_dir, "client.key")
+      }
+    end
+
+    defp with_cert_paths(overrides, fun) do
+      previous = Enum.map(overrides, fn {k, _} -> {k, Application.get_env(:flezha, k)} end)
+      Enum.each(overrides, fn {k, v} -> Application.put_env(:flezha, k, v) end)
+
+      try do
+        fun.()
+      after
+        Enum.each(previous, fn
+          {k, nil} -> Application.delete_env(:flezha, k)
+          {k, v} -> Application.put_env(:flezha, k, v)
+        end)
+      end
     end
 
     defp cert_eku(pem_path), do: pem_path |> cert_extension({2, 5, 29, 37}) |> hd()

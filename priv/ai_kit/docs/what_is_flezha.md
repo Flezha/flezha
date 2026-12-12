@@ -10,6 +10,11 @@ user, device, order or job. Flezha decides which machine each relay runs
 on, keeps its state on disk, and when a process crashes or a machine goes
 away, starts it again elsewhere and carries on from where it stopped.
 
+Flezha runs as one system across several controllers: each controller hosts
+part of the relays, a relay moves with its state when its controller stops,
+and runners attach on the controller's machine or over the network
+([Clustering](../topics/deploying/clustering.md)).
+
 The same relay carries different forms of data processing. Inside it, your
 code is split into **tasklets**, small processing stages of your own, and the
 relay wires them into a graph: one after another, so the output of one

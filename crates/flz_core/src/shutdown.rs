@@ -403,6 +403,11 @@ pub fn exit(exit: Exit) {
         crate::runner::coordinator_send(crate::runner::RunnerMessage::Abandon);
     }
     if let Some(code) = exit.code {
+        // `_exit` runs no destructor: a QUIC connection left open would keep
+        // the controller holding this runner's relays until its idle timeout.
+        if let Some(stream) = active().and_then(|bridge| bridge.control_stream()) {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
         end_process(code)
     }
 }
@@ -410,10 +415,13 @@ pub fn exit(exit: Exit) {
 /// Run the registered bridge's shutdown, if any; the bridge's latch makes a
 /// second caller a no-op.
 pub fn run_active_graceful_shutdown() {
-    let bridge = active_bridge().lock().unwrap().clone();
-    if let Some(bridge) = bridge {
+    if let Some(bridge) = active() {
         bridge.run_graceful_shutdown();
     }
+}
+
+fn active() -> Option<Arc<ShutdownBridge>> {
+    active_bridge().lock().unwrap().clone()
 }
 
 /// What a healthy runner has to drain in once SIGTERM has been observed. Small

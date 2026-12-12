@@ -523,3 +523,24 @@ that the runner authority and the distribution authority are two authorities, ne
 - **WHEN** a runner presenting it connects with enforcement configured
 - **THEN** the controller admits it to `agents` without a presented credential
 
+### Requirement: The controller SHALL generate the runner-transport certificates only when none exists
+
+The controller SHALL generate its runner-transport set (authority, server pair, client pair) only
+when none of the five files exists at its configured path, and SHALL then create each file's
+directory. When some of the files exist, it SHALL write none, so a file the operator provided is
+never replaced, and SHALL log which files are missing. The warning a controller logs while
+`FLEZHA_TRANSPORT_AUTH=off` SHALL contain no em dash, so the docs can quote it.
+
+#### Scenario: A provided server pair is kept
+
+- **WHEN** a controller starts with `FLEZHA_SERVER_CERT_PATH` and `FLEZHA_SERVER_KEY_PATH` naming
+  existing files and the authority and client pair missing
+- **THEN** the server files are unchanged, no file is generated, and the log names the missing
+  files
+
+#### Scenario: Members in separate folders
+
+- **WHEN** a controller starts with no certificate files, the server pair configured in one
+  folder and the client pair in another that does not exist yet
+- **THEN** all five files are generated, each in its folder
+

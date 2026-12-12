@@ -9,7 +9,7 @@ use std::os::unix::net::UnixStream;
 use super::client_tests::Client;
 use super::*;
 use crate::service::payloader::extract_payload;
-use crate::transport::quic_pair::Pair;
+use crate::transport::quic_pair::{cert_path, Pair, SocketPeer};
 use crate::transport::FlezhaStream;
 
 // A QUIC read timeout is a real deadline: an idle stream returns
@@ -817,4 +817,24 @@ mod reader_wake {
             "every byte the peer wrote arrives once, in order"
         );
     }
+}
+
+// A runner exits right after it ends its control stream, so ending it both
+// ways closes the connection and has the close on the wire before it returns.
+#[test]
+fn ending_a_stream_both_ways_closes_its_connection() {
+    let peer = SocketPeer::listening(8);
+    let ca = cert_path("ca.pem");
+    let client =
+        QuicClient::connect(peer.addr(), "127.0.0.1", Some(&ca), Duration::from_secs(10)).unwrap();
+    let stream = client.open_bidi_stream().unwrap();
+
+    stream.shutdown(Shutdown::Both).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !peer.closed_by_client() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(peer.closed_by_client(), "the peer saw no close");
+    drop(client);
 }

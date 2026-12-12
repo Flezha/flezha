@@ -1,13 +1,15 @@
 # Clustering
 
-One controller can carry a whole application, but it is then a single machine to lose.
-Several controllers can share the relays instead: they form a cluster, each hosts a part
-of the relays, and when one is stopped it hands its relays to the others before it
-exits. A relay that moves keeps what it remembers.
+Flezha runs as one system across several controllers: each controller hosts part of the
+relays, a relay moves with its state when its controller stops, and runners attach on the
+controller's machine or over the network. One controller can carry a whole application,
+but it is then a single machine to lose; a cluster of them is not.
 
 A cluster is a set of controllers that hold the same secret and know each other's node
-names. Each controller has its own runners; a relay runs on a runner of the controller
-that hosts it.
+names. Each runner is connected to one controller at a time, and a relay runs on a runner
+of the controller that hosts it. A runner on the controller's machine attaches over a
+socket; a runner elsewhere attaches over QUIC, and can move to another controller when its
+own stops ([`connecting_a_runner.md`](connecting_a_runner.md)).
 
 ## How it works
 

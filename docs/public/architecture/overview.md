@@ -7,6 +7,11 @@ the user's side). This chapter is for contributors, and for users who want to
 know how that works underneath: which process does what, what is written to
 disk and when, and what closes each way a run can fail.
 
+Flezha runs as one system across several controllers: each controller hosts
+part of the relays, a relay moves with its state when its controller stops,
+and runners attach on the controller's machine or over the network
+([`clustering.md`](../topics/deploying/clustering.md)).
+
 This page is the map. It names the roles, the rules the shared kernel keeps,
 the processes inside the controller and the files on disk. The other pages of
 the chapter take one part each:

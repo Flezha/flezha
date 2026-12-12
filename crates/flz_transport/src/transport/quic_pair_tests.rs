@@ -257,7 +257,7 @@ fn drain(conn: &mut quinn_proto::Connection, stream_id: StreamId) -> usize {
 /// next one, and whether the connection is still there at all.
 pub struct SocketPeer {
     addr: SocketAddr,
-    gone: Arc<AtomicBool>,
+    flags: Arc<PeerFlags>,
     serving: Option<JoinHandle<()>>,
 }
 
@@ -292,14 +292,19 @@ impl SocketPeer {
             .expect("arm the peer's read deadline");
         let addr = socket.local_addr().expect("the peer's address");
 
-        let gone = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&gone);
-        let serving = thread::spawn(move || serve(socket, config, flag));
+        let flags = Arc::new(PeerFlags::default());
+        let serving_flags = Arc::clone(&flags);
+        let serving = thread::spawn(move || serve(socket, config, serving_flags));
         SocketPeer {
             addr,
-            gone,
+            flags,
             serving: Some(serving),
         }
+    }
+
+    /// Whether a client closed its connection, as opposed to timing out.
+    pub fn closed_by_client(&self) -> bool {
+        self.flags.closed_by_client.load(Ordering::Relaxed)
     }
 
     pub fn addr(&self) -> SocketAddr {
@@ -310,7 +315,7 @@ impl SocketPeer {
     /// one command and the next. Returns once the close has gone out, so the
     /// client's driver thread is on its way to exiting.
     pub fn vanish(&mut self) {
-        self.gone.store(true, Ordering::Relaxed);
+        self.flags.gone.store(true, Ordering::Relaxed);
         if let Some(serving) = self.serving.take() {
             let _ = serving.join();
         }
@@ -325,7 +330,14 @@ impl Drop for SocketPeer {
 
 /// The peer's loop: accept whoever dials, keep the connection alive, and on
 /// the vanish flag close it and flush the close before returning.
-fn serve(socket: UdpSocket, config: ServerConfig, gone: Arc<AtomicBool>) {
+/// What the test sets (`gone`) and what the peer saw (`closed_by_client`).
+#[derive(Default)]
+struct PeerFlags {
+    gone: AtomicBool,
+    closed_by_client: AtomicBool,
+}
+
+fn serve(socket: UdpSocket, config: ServerConfig, flags: Arc<PeerFlags>) {
     let mut endpoint = Endpoint::new(
         Arc::new(EndpointConfig::default()),
         Some(Arc::new(config)),
@@ -338,7 +350,7 @@ fn serve(socket: UdpSocket, config: ServerConfig, gone: Arc<AtomicBool>) {
 
     loop {
         let now = Instant::now();
-        if closing.is_none() && gone.load(Ordering::Relaxed) {
+        if closing.is_none() && flags.gone.load(Ordering::Relaxed) {
             for (_, conn) in conns.iter_mut() {
                 conn.close(now, VarInt::from_u32(0), b"peer gone".to_vec().into());
             }
@@ -375,7 +387,7 @@ fn serve(socket: UdpSocket, config: ServerConfig, gone: Arc<AtomicBool>) {
                     conn.handle_event(event);
                 }
             }
-            while conn.poll().is_some() {}
+            note_client_close(conn, &flags.closed_by_client);
             while let Some(transmit) = conn.poll_transmit(now, 1, &mut out) {
                 let _ = socket.send_to(&out[..transmit.size], transmit.destination);
                 out.clear();
@@ -386,6 +398,17 @@ fn serve(socket: UdpSocket, config: ServerConfig, gone: Arc<AtomicBool>) {
         // retransmit still has a socket to go out on.
         if closing.is_some_and(|at| at.elapsed() > Duration::from_millis(200)) {
             return;
+        }
+    }
+}
+
+fn note_client_close(conn: &mut Connection, closed_by_client: &AtomicBool) {
+    while let Some(event) = conn.poll() {
+        if let Event::ConnectionLost {
+            reason: quinn_proto::ConnectionError::ApplicationClosed(_),
+        } = event
+        {
+            closed_by_client.store(true, Ordering::Relaxed);
         }
     }
 }

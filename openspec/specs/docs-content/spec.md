@@ -9,9 +9,7 @@ guides describe a relay by its settings and never by a kind, keep bounded and un
 data, show only settings that are leaves of the settings tree, and run each part's example from its
 pages in every language the part is written for. For AI assistants the generated docs ship a small
 `llms.txt` map linking each page's full Markdown copy, and the operation catalogue.
-
 ## Requirements
-
 ### Requirement: A page's folder SHALL say whether it is published
 
 Every published page and asset SHALL live under `docs/public/`, at the same sub-path the page
@@ -298,3 +296,81 @@ The docs step SHALL fail when `_build/.doc/llms.txt` is larger than 32 KB, namin
 
 - **WHEN** `mix docs` has run
 - **THEN** `_build/.doc/catalogue.json` SHALL equal `crates/cli/catalogue.json`
+
+### Requirement: The docs SHALL present Flezha as built to run on several controllers
+
+Four surfaces SHALL each state that Flezha runs as one system across several controllers: the
+README's opening, `docs/public/getting_started/what_is_flezha.md`,
+`docs/public/architecture/overview.md` and the opening of
+`docs/public/topics/deploying/clustering.md`. The statement SHALL say that each controller
+hosts part of the relays, a relay moves with its state when its controller stops, and runners
+attach on the controller's machine or over the network. The other three SHALL link `clustering.md`. The statement SHALL make no performance claim and
+SHALL name no other product.
+
+#### Scenario: The first screen says it
+
+- **WHEN** a reader opens the README or `what_is_flezha.md`
+- **THEN** the statement and a link to `clustering.md` SHALL appear before the first code block
+
+### Requirement: The runner connection page SHALL teach both transports, QUIC quick and secured
+
+`docs/public/topics/deploying/connecting_a_runner.md` SHALL be the one page that teaches how a
+runner reaches a controller. It SHALL open with a table choosing between the socket (a runner on
+the controller's machine, the default, no setup) and QUIC (a runner on any machine, able to move
+to another controller).
+
+The QUIC part SHALL show a quick form first, with `FLEZHA_TRANSPORT_AUTH=off` on both ends and
+no certificate file, and SHALL say in plain words what that leaves open. It SHALL then show a
+secured form, in which `deploy/dist-tls/make-certs.sh` makes one runner authority for every
+controller, a server certificate per controller and a client certificate per runner. Finally it
+SHALL explain how a runner moves to another controller and how its relays follow it.
+
+Other pages that mention connecting a runner over QUIC SHALL link this page and SHALL NOT
+restate its setup.
+
+#### Scenario: The quick form connects with nothing else
+
+- **WHEN** a reader copies the quick form's settings to a controller and to a runner on another
+  machine
+- **THEN** the runner connects with no certificate file, and both log the warning the page
+  quotes
+
+#### Scenario: The secured form serves two controllers
+
+- **WHEN** a reader follows the secured form for two controllers and one runner listing both
+- **THEN** the runner connects to either controller
+
+#### Scenario: No second setup
+
+- **WHEN** `deploying_a_controller.md`, `clustering.md` and `authorization.md` are read
+- **THEN** each SHALL link the connection page for QUIC setup and none SHALL repeat its steps
+
+### Requirement: Part 3's first page SHALL connect its runner over QUIC
+
+Every SDK example's agentdesk `compose.yaml` SHALL connect the runner to the controller over
+QUIC with the quick form of the connection page, and SHALL share no socket volume between them.
+`docs/public/tutorials/agentdesk/start_a_session.md` SHALL say in one short paragraph that the
+runner reaches the controller over the network, that certificate checks are off because both
+run on one machine, and SHALL link the connection page for the socket and the secured form.
+The Kubernetes page SHALL say why its runner uses the socket and SHALL link the connection page.
+
+#### Scenario: The first runner connects over QUIC
+
+- **WHEN** the first page is followed in any SDK language
+- **THEN** `flz runner list` shows the runner connected, and the runner's container holds no
+  socket volume
+
+### Requirement: Part 3's cluster page SHALL show a QUIC runner move to the surviving controller
+
+`docs/public/tutorials/agentdesk/run_a_cluster.md` SHALL run the second runner over QUIC, dialling
+both controllers, with the quick form the first page uses. Its stop step SHALL stop the second controller alone. The
+page SHALL then show the second runner attached to the first controller and the sessions
+answering. Every SDK example's `cluster.yaml` and the template built from it SHALL carry the
+same services.
+
+#### Scenario: The runner outlives its controller
+
+- **WHEN** the page is followed in Java and in Elixir
+- **THEN** after the second controller stops, `runner-2` is still running, is attached to the
+  first controller, and the sessions answer the page's next calls
+

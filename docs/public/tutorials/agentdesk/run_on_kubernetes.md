@@ -2,7 +2,10 @@
 
 On this page you run the same images on k3s: one pod holding a controller and
 its runner, from `k8s/agentdesk.yaml` in the agentdesk folder.
-[Kubernetes](../kubernetes.html) covers the manifests in full.
+[Kubernetes](../kubernetes.html) covers the manifests in full. The runner
+shares the controller's pod, so it attaches over the socket, in a folder the two
+containers share, with nothing to set up; a runner outside the pod would use
+[QUIC](../connecting_a_runner.html#quic).
 
 > Build the two images under fixed names, from the agentdesk folder, and import them into k3s. The HTTP plugin's package is still in `controller/plugins/`.
 > {: .step}

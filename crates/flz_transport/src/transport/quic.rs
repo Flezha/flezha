@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::{self, Read};
-use std::net::SocketAddr;
+use std::net::{Shutdown, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -27,6 +27,8 @@ const WAKER_TOKEN: Token = Token(1);
 /// suspends that stream. Production and every test slot take the bound from
 /// here, so a fixture cannot quietly run against a channel that never fills.
 const CHUNK_CHANNEL_DEPTH: usize = 64;
+/// How long closing a connection waits for the driver to put the close on the wire.
+const CLOSE_FLUSH_WAIT: Duration = Duration::from_millis(500);
 
 /// Why a stream ended, set by the driver before it lets go of the stream and
 /// read by the stream's reader once the chunks run out.
@@ -45,7 +47,10 @@ enum DriverCommand {
         /// Take the frame now or refuse it, never wait for the buffer to drain.
         nowait: bool,
     },
-    Shutdown,
+    /// Close the connection; `flushed` hears once the close is on the wire.
+    Shutdown {
+        flushed: Option<channel::Sender<()>>,
+    },
 }
 
 struct StreamSlot {
@@ -256,14 +261,15 @@ impl QuicClient {
         let (reply_tx, reply_rx) = channel::bounded::<io::Result<StreamId>>(1);
         let end = EndCell::default();
 
-        self.cmd_tx
-            .send(DriverCommand::OpenStream {
+        send_to_driver(
+            &self.cmd_tx,
+            &self.waker,
+            DriverCommand::OpenStream {
                 read_tx,
                 end: Arc::clone(&end),
                 reply: reply_tx,
-            })
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "Driver thread gone"))?;
-        self.waker.wake().map_err(io::Error::other)?;
+            },
+        )?;
 
         let stream_id = reply_rx
             .recv()
@@ -284,10 +290,25 @@ impl QuicClient {
     }
 }
 
+/// Hand the connection's driver thread one command and wake it.
+fn send_to_driver(
+    cmd_tx: &channel::Sender<DriverCommand>,
+    waker: &Waker,
+    cmd: DriverCommand,
+) -> io::Result<()> {
+    cmd_tx
+        .send(cmd)
+        .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "QUIC driver thread gone"))?;
+    waker.wake().map_err(io::Error::other)
+}
+
 impl Drop for QuicClient {
     fn drop(&mut self) {
-        let _ = self.cmd_tx.send(DriverCommand::Shutdown);
-        let _ = self.waker.wake();
+        let _ = send_to_driver(
+            &self.cmd_tx,
+            &self.waker,
+            DriverCommand::Shutdown { flushed: None },
+        );
     }
 }
 
@@ -305,15 +326,16 @@ pub struct QuicBidiStream {
 impl QuicBidiStream {
     fn command_write(&self, buf: &[u8], nowait: bool) -> io::Result<usize> {
         let (reply_tx, reply_rx) = channel::bounded(1);
-        self.cmd_tx
-            .send(DriverCommand::Write {
+        send_to_driver(
+            &self.cmd_tx,
+            &self.waker,
+            DriverCommand::Write {
                 stream_id: self.stream_id,
                 data: buf.to_vec(),
                 reply: reply_tx,
                 nowait,
-            })
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "QUIC write channel closed"))?;
-        self.waker.wake().map_err(io::Error::other)?;
+            },
+        )?;
         reply_rx
             .recv()
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "Driver reply dropped"))?
@@ -340,6 +362,24 @@ impl Wire for QuicBidiStream {
     /// The caller waits for the driver's turn, never for the peer.
     fn try_write_frame(&self, frame: &[u8]) -> io::Result<()> {
         self.command_write(frame, true).map(drop)
+    }
+
+    /// `Both` closes the whole connection, which is what ending a control
+    /// stream means on QUIC, and returns once the close is on the wire or
+    /// [`CLOSE_FLUSH_WAIT`] has passed: a process that exits next would
+    /// otherwise leave its controller to find out at the idle timeout.
+    fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+        if how != Shutdown::Both {
+            return Ok(());
+        }
+        let (flushed, on_wire) = channel::bounded(1);
+        let shutdown = DriverCommand::Shutdown {
+            flushed: Some(flushed),
+        };
+        if send_to_driver(&self.cmd_tx, &self.waker, shutdown).is_ok() {
+            let _ = on_wire.recv_timeout(CLOSE_FLUSH_WAIT);
+        }
+        Ok(())
     }
 
     /// Shares the write and read channels: infallible, it opens nothing.
@@ -434,10 +474,19 @@ fn driver_loop(
             now,
         );
         while let Ok(cmd) = cmd_rx.try_recv() {
-            if handle_command(cmd, &mut connection, &mut streams, now) {
+            if let DriverCommand::Shutdown { flushed } = cmd {
+                connection.close(
+                    now,
+                    quinn_proto::VarInt::from_u32(0),
+                    b"shutdown".to_vec().into(),
+                );
                 let _ = flush_transmits(&mut connection, &udp, &mut transmit_buf);
+                if let Some(flushed) = flushed {
+                    let _ = flushed.send(());
+                }
                 return;
             }
+            handle_command(cmd, &mut connection, &mut streams);
         }
         pump_endpoint_events(&mut endpoint, conn_handle, &mut connection);
         if dispatch_stream_events(&mut connection, &mut streams) {
@@ -448,14 +497,12 @@ fn driver_loop(
     }
 }
 
-/// One app-thread command. `true` means the driver was asked to shut down:
-/// the connection is closed and the caller flushes and exits.
+/// One app-thread command other than `Shutdown`, which the driver loop ends on.
 fn handle_command(
     cmd: DriverCommand,
     connection: &mut quinn_proto::Connection,
     streams: &mut HashMap<StreamId, StreamSlot>,
-    now: Instant,
-) -> bool {
+) {
     match cmd {
         DriverCommand::OpenStream {
             read_tx,
@@ -485,16 +532,8 @@ fn handle_command(
                 )));
             }
         },
-        DriverCommand::Shutdown => {
-            connection.close(
-                now,
-                quinn_proto::VarInt::from_u32(0),
-                b"shutdown".to_vec().into(),
-            );
-            return true;
-        }
+        DriverCommand::Shutdown { .. } => {}
     }
-    false
 }
 
 /// Write an app thread's bytes onto its stream, buffering what the stream will

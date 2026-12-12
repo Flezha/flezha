@@ -516,11 +516,12 @@ a deliberate loosening that is logged on every boot; the alternative, running
 the runner as the controller's user, is a broader grant.
 
 **QUIC** requires a client
-certificate that chains to the trust anchor at `FLEZHA_QUIC_CLIENT_CA`. On
-first boot the controller generates a complete mutual-TLS set (CA, server
-pair, and a `client.pem` / `client.key` leaf with the `clientAuth` extended key
-usage) whenever any member is missing; the CA key is not kept, so a partial set
-is generated again whole.
+certificate that chains to the trust anchor at `FLEZHA_QUIC_CLIENT_CA`. When
+none of the files below exists, the controller generates a complete mutual-TLS
+set (CA, server pair, and a `client.pem` / `client.key` leaf with the
+`clientAuth` extended key usage). When some exist, it generates none, so a
+certificate you provided is never replaced, and logs which files are missing.
+The CA key is not kept.
 
 | Side | Variable | Default |
 | --- | --- | --- |
@@ -531,16 +532,19 @@ is generated again whole.
 | runner | `FLEZHA_CA_CERT_PATH` | `storage/app/certs/ca.pem` |
 | runner | `FLEZHA_QUIC_CLIENT_CERT`, `FLEZHA_QUIC_CLIENT_KEY` | `storage/app/certs/client.pem`, `.key` |
 
-A runner sharing `storage/app/` authenticates as is. Remote runners get leaves
-minted from your own CA with any standard tool; a leaf must carry the
-`clientAuth` usage. A refused peer is logged as
+A runner sharing `storage/app/` authenticates as is. Runners on other machines
+use certificates from one runner authority of your own, which
+`deploy/dist-tls/make-certs.sh` makes
+([the secured form](../deploying/connecting_a_runner.md#the-secured-form)); a
+leaf from any other tool must carry the `clientAuth` usage. A refused peer is logged as
 `[Transport.Server] Peer refused at the handshake: ...` and emits
 `[:flezha, :transport, :connect_rejected]` with `stage: :handshake`. In
 Kubernetes, mount a Secret holding `ca.pem`, `server.pem`, `server.key`,
 `client.pem` and `client.key` read-only and point the controller variables at
 it; the shipped manifests keep the generated set on a per-node `hostPath` and
 use the socket. `FLEZHA_TRANSPORT_AUTH=off` (or `false`, `0`, `no`) turns
-client-certificate checks off, with a warning on every boot.
+the certificate checks off on the end that reads it, with a warning on every
+start ([the quick form](../deploying/connecting_a_runner.md#the-quick-form)).
 
 ## The audit trail
 

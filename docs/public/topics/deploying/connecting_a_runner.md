@@ -11,8 +11,21 @@ controller works only with the runners that connect to it.
 
 ## How a runner reaches the controller
 
-A runner and its controller talk over a Unix domain socket, so they are on the
-same machine. That is the intended shape rather than a limitation: **each
+A runner reaches its controller over one of two transports:
+
+| | The socket | QUIC |
+|---|---|---|
+| Where the runner runs | on the controller's machine | on any machine that reaches the controller on UDP port 4433 |
+| What it needs | a directory the two share | the controller's address, and certificates or the quick form below |
+| When its controller stops | its relays move to the other controllers' runners | it connects to another controller it lists, and its relays follow it |
+| How it is chosen | the default | `FLEZHA_TRANSPORT=quic` on the runner |
+
+A controller listens on every transport `FLEZHA_TRANSPORTS` lists, so `uds,quic` serves
+runners on its own machine over the socket and runners elsewhere over QUIC at the same time.
+
+## The socket
+
+Over the socket, a runner and its controller are on the same machine: **each
 machine that runs runners runs a controller too**, and the runners on it
 attach to that local controller through a directory the two share. The
 controllers find each other and behave as one system, so a runner only talks
@@ -38,28 +51,6 @@ flowchart TB
 
 Dotted lines are Unix domain sockets, which stay on one machine. The solid
 line is the controllers clustering ([`clustering.md`](clustering.md)).
-
-**QUIC is the other transport.**
-It lets a runner cross a machine boundary: `FLEZHA_TRANSPORT=quic` plus
-`FLEZHA_QUIC_ADDRESSES`, a comma separated list of names or addresses, port
-4433 by default. It needs certificates on both ends
-([`authorization.md`](../core/authorization.md)). On one machine the socket is
-simpler.
-
-Each entry of `FLEZHA_QUIC_ADDRESSES` is a name or a literal address with an
-optional port. Each entry is resolved through DNS on every connection attempt,
-so a controller that moves behind its name is followed with no
-reconfiguration, and an entry that fails to resolve is one failed candidate
-rather than a fatal error. A runner that has connected once dials that
-address first on later attempts, and orders the other candidates randomly, so
-a fleet-wide restart does not converge on one node. Reconnecting to the same
-controller only moves the binding. When the runner reconnects to another, the
-controller it left stops serving its factories once
-`FLEZHA_GROUP_WITHDRAW_GRACE_MS` passes without it, and their relays move to a
-controller the runner now reaches, with their state.
-`FLEZHA_QUIC_ADDRESS` is retired and not aliased: set alone, it refuses the
-start, naming the replacement. The controller's own listen address is
-`FLEZHA_QUIC_LISTEN_ADDRESS`.
 
 ### The socket directory
 
@@ -188,6 +179,123 @@ A runner runs once per BEAM: one that stops or crashes is not started again in
 that node, so the node is what a supervisor restarts, as with any other runner.
 
 <!-- tabs-close -->
+
+## QUIC
+
+Over QUIC, a runner can run on any machine and list several controllers. The
+connection is always encrypted with TLS 1.3; the two forms below differ in
+whether each end checks who the other is.
+
+```mermaid
+flowchart TB
+    R["runner"] -- QUIC --> C1["controller-1"]
+    R -. "when controller-1 stops" .-> C2["controller-2"]
+    C1 === C2
+```
+
+### The quick form
+
+To try QUIC, or on a network you trust, turn the certificate checks off on
+both ends. On the controller:
+
+```sh
+FLEZHA_TRANSPORTS=uds,quic
+FLEZHA_TRANSPORT_AUTH=off
+```
+
+On the runner, on any machine:
+
+```sh
+FLEZHA_TRANSPORT=quic
+FLEZHA_QUIC_ADDRESSES=controller-1.example:4433
+FLEZHA_TRANSPORT_AUTH=off
+```
+
+Neither end needs a certificate file: the controller makes its own on first
+boot. Each warns on every start, the controller with
+
+```output
+[warning] [Transport.Server] FLEZHA_TRANSPORT_AUTH=off: peer authentication is DISABLED; any client that can reach the endpoint is accepted. Unset to restore the secure default.
+```
+
+and the runner with
+
+```output
+WARN flezha: FLEZHA_TRANSPORT_AUTH=off: this runner does not check who signed the controller's certificate. The connection is still encrypted, but any host that answers at a listed address is taken for the controller.
+```
+
+What that leaves open: the traffic stays encrypted, but the controller takes
+any runner that reaches its port, and the runner takes any host that answers
+at a listed address for its controller. Anyone on that network can attach a
+runner and be handed relays, or answer in a controller's place. Anywhere that
+matters, use the secured form.
+
+### The secured form
+
+Each end checks the other against one authority of your own, the runner
+authority, which is not the one your controllers' distribution uses
+([distribution with mutual TLS](../core/authorization.md#distribution-with-mutual-tls)).
+`make-certs.sh` makes the authority, a server certificate for each controller
+and a client certificate for each runner:
+
+```sh
+$ curl -fsSLO https://raw.githubusercontent.com/flezha/flezha/v0.1.1/deploy/dist-tls/make-certs.sh && chmod +x make-certs.sh
+$ ./make-certs.sh ca ./runners
+$ ./make-certs.sh node ./runners controller-1 --dns controller-1.example
+$ ./make-certs.sh node ./runners controller-2 --dns controller-2.example
+$ ./make-certs.sh client ./runners runner-1 --namespace default
+```
+
+A server certificate must carry every name and address runners dial it by:
+add one `--dns` or `--ip` for each. A client certificate made with
+`--namespace` admits the runner to that namespace without a runner credential
+when authorization is on ([`authorization.md`](../core/authorization.md)).
+Keep `runners/ca.key` off the controllers and the runners.
+
+Copy `runners/controller-1/` to controller-1, and on it:
+
+```sh
+FLEZHA_TRANSPORTS=uds,quic
+FLEZHA_SERVER_CERT_PATH=/etc/flezha/runners/node.pem
+FLEZHA_SERVER_KEY_PATH=/etc/flezha/runners/node.key
+FLEZHA_QUIC_CLIENT_CA=/etc/flezha/runners/ca.pem
+```
+
+controller-2 the same with its own folder. Copy `runners/runner-1/` to the
+runner's machine, and on it:
+
+```sh
+FLEZHA_TRANSPORT=quic
+FLEZHA_QUIC_ADDRESSES=controller-1.example:4433,controller-2.example:4433
+FLEZHA_CA_CERT_PATH=/etc/flezha/runner/ca.pem
+FLEZHA_QUIC_CLIENT_CERT=/etc/flezha/runner/client.pem
+FLEZHA_QUIC_CLIENT_KEY=/etc/flezha/runner/client.key
+```
+
+With its server pair given, a controller generates no certificate of its own
+and logs which of its default files it left missing; runners on its socket do
+not need them.
+
+### Moving between controllers
+
+Each entry of `FLEZHA_QUIC_ADDRESSES` is a name or a literal address with an
+optional port, 4433 by default. Each entry is resolved through DNS on every
+connection attempt, so a controller that moves behind its name is followed
+with no reconfiguration, and an entry that fails to resolve is one failed
+candidate rather than a fatal error. A runner that has connected once dials
+that address first on later attempts, and orders the other candidates
+randomly, so a fleet-wide restart does not converge on one node.
+
+When its controller stops or cannot be reached, the runner connects to
+another one it lists, on its own. A controller that stops hands its relays
+over before it exits; one that is still running but has lost the runner stops
+serving its factories once `FLEZHA_GROUP_WITHDRAW_GRACE_MS` passes without
+it. Either way the relays move to a controller the runner now reaches, with
+their state. Reconnecting to the same controller only moves the binding.
+
+`FLEZHA_QUIC_ADDRESS` is retired and not aliased: set alone, it refuses the
+start, naming the replacement. The controller's own listen address is
+`FLEZHA_QUIC_LISTEN_ADDRESS`.
 
 ## Run it as a service
 
@@ -342,7 +450,8 @@ onto it again.
 ## Limits and gotchas
 
 - **Socket transport is one machine.** A runner on another machine needs a
-  controller of its own there, or the QUIC transport.
+  controller of its own there, or QUIC.
+- **QUIC needs UDP port 4433 open** from the runner to every controller it lists.
 - **Short paths.** The socket directory is capped at 60 bytes.
 - **Different users need a shared group** (`FLEZHA_SOCKET_DIR_GROUP`); the
   directory is not opened wider than `0750`.

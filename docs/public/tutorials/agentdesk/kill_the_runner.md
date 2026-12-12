@@ -1,6 +1,6 @@
 # Kill the runner
 
-On this page you kill the runner while a message goes through the gateway, and
+On this page you kill the runners while a message goes through the gateway, and
 see that its tokens are counted once. The sessions run in steps, which keep a
 durable input log and a journal; the gateway runs in flow and declares
 effectively-once delivery, `exactly: effectively_once`, which gives it a
@@ -20,18 +20,22 @@ state get gateway/budget/anna:
   state:      {"budget":{"anna":{"day":"2026-09-30","tokens":36}}}
 ```
 
-> Send Anna a message, and kill the runner a second later.
+> Send Anna a message, and kill both runners a second later.
 > {: .step}
 
 ```sh
-$ curl -s -d 'Tell me everything' localhost:8080/sessions/anna/messages && sleep 1 && docker compose kill runner
+$ curl -s -d 'Tell me everything' localhost:8080/sessions/anna/messages && sleep 1 && docker compose kill runner runner-2
 ```
 
-> Start the runner again, and read the budget once Anna has answered.
+A killed runner has no chance to close its connection, so over QUIC the controller
+notices it only once the runner falls silent, within about half a minute. Until then
+the relays it ran wait, and a command that reads them can time out.
+
+> Start the runners again, and read the budget once Anna has answered.
 > {: .step}
 
 ```sh
-$ docker compose start runner
+$ docker compose start runner runner-2
 $ flz state get gateway/budget/anna --namespace agents
 ```
 

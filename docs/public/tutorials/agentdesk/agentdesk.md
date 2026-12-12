@@ -97,6 +97,6 @@ $ cd flezha-go-agentdesk
 | [Add your own plugin](add_your_own_plugin.md) | Install the HTTP plugin by rebuilding the controller's image |
 | [Serve HTTP](serve_http.md) | Put a gateway relay behind HTTP, and stream an answer to a browser |
 | [Call the session](call_the_session.md) | Send messages over HTTP through the gateway, within a daily token budget |
-| [Run a cluster](run_a_cluster.md) | Run two controllers, stop one, and watch its sessions move |
-| [Kill the runner](kill_the_runner.md) | Kill the runner mid-message and see each message counted once |
+| [Run a cluster](run_a_cluster.md) | Run two controllers, stop one, and watch a runner and the sessions move to the other |
+| [Kill the runner](kill_the_runner.md) | Kill the runners mid-message and see each message counted once |
 | [Run on Kubernetes](run_on_kubernetes.md) | Run the same images on k3s |

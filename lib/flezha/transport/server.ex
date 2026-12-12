@@ -186,7 +186,7 @@ defmodule Flezha.Transport.Server do
   def warn_if_transport_auth_disabled do
     unless transport_auth_required?() do
       Logger.warning(
-        "[Transport.Server] #{Config.env_name(:transport_auth_required)}=off — " <>
+        "[Transport.Server] #{Config.env_name(:transport_auth_required)}=off: " <>
           "peer authentication is DISABLED; " <>
           "any client that can reach the endpoint is accepted. Unset to restore the secure default."
       )

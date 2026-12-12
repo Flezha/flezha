@@ -112,9 +112,18 @@ defmodule Flezha.Shutdown.Coordinator do
       end
 
     answer = report.(outcome)
-    _ = finalise_rows(@finalise_target, finalise_budget_ms(), &(&1.name in @after_report))
-    :init.stop()
-    answer
+
+    # A `flz` caller is killed once its stream closes, and stopping the
+    # transports closes it: the rest of the stop runs in a process of its own.
+    {_stopper, monitor} =
+      spawn_monitor(fn ->
+        _ = finalise_rows(@finalise_target, finalise_budget_ms(), &(&1.name in @after_report))
+        :init.stop()
+      end)
+
+    receive do
+      {:DOWN, ^monitor, :process, _stopper, _reason} -> answer
+    end
   end
 
   @doc """
