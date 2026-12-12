@@ -5,7 +5,15 @@
 [![Docker](https://img.shields.io/docker/v/flezha/flezha?label=docker&sort=semver)](https://hub.docker.com/r/flezha/flezha)
 [![License](https://img.shields.io/badge/license-MPL--2.0%20%2F%20Apache--2.0-blue)](#license)
 
-A durable runtime for streams, workflows and agents.
+*Scalable · Low latency · Self-hosted · Open source*
+
+**Turn live data into safe actions.**
+
+Flezha is a distributed event-to-action runtime. Each event updates the state of
+its customer, device or order, and when something matters, Flezha acts,
+[once](docs/public/topics/core/effectively_once.md#recorded-effects), even
+through crashes. Add machines to scale; answers stay fast because state is kept
+close to your code.
 
 > Flezha 0.1.1 is an early release: interfaces may still change between versions until 1.0.
 
@@ -28,7 +36,8 @@ runners attach on the controller's machine or over the network
 
 ## What you can build
 
-The same building blocks carry many shapes of data processing:
+The same building blocks carry many shapes of data processing, and each is a way
+of turning events into actions:
 
 - **Streams and ETL pipelines** that read from files, HTTP, WebSockets, Kafka or
   Postgres, transform with state that survives a crash, and load into Postgres,

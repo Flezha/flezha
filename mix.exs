@@ -7,7 +7,8 @@ defmodule Flezha.MixProject do
       name: "Flezha",
       version: "0.1.1",
       elixir: "~> 1.17",
-      description: "A durable runtime for streams, workflows and agents.",
+      description:
+        "Turn live data into safe actions. Flezha is a distributed event-to-action runtime.",
       source_url: "https://github.com/flezha/flezha",
       package: [
         licenses: ["MPL-2.0", "Apache-2.0"],

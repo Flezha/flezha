@@ -1,9 +1,17 @@
 # What is Flezha
 
-Flezha is a durable runtime for streams, workflows and agents.
+*Scalable · Low latency · Self-hosted · Open source*
 
-It runs many small, independent pieces of work in parallel, on one machine or
-across many. Each piece is a **relay**, running code you write. A relay is a
+**Turn live data into safe actions.**
+
+Flezha is a distributed event-to-action runtime. Each event updates the state
+of its customer, device or order, and when something matters, Flezha acts,
+[once](../topics/core/effectively_once.md#recorded-effects), even through
+crashes. Add machines to scale; answers stay fast because state is kept close
+to your code.
+
+Flezha runs many small, independent pieces of work in parallel, on one machine
+or across many. Each piece is a **relay**, running code you write. A relay is a
 processing unit that works like a worker: it keeps its own state and carries
 data through its tasklets, taking messages in and sending results on. One piece of code can run as one relay or as thousands, one per
 user, device, order or job. Flezha decides which machine each relay runs
@@ -15,14 +23,44 @@ part of the relays, a relay moves with its state when its controller stops,
 and runners attach on the controller's machine or over the network
 ([Clustering](../topics/deploying/clustering.md)).
 
-The same relay carries different forms of data processing. Inside it, your
-code is split into **tasklets**, small processing stages of your own, and the
-relay wires them into a graph: one after another, so the output of one
-feeds the next, side by side, or split apart and joined again. Messages can be
-keyed, by user, device or account, so that each key gets its own copy of a
-tasklet with its own state, and the copies work in parallel. A larger
-system is several relays connected, the results of one becoming the input
-of the next.
+Every event goes through the same loop, in four stages.
+
+**Events in.** Events arrive as a stream, most often through
+[plugins](../topics/plugins/plugins.md): pieces you attach to a relay from
+outside, to add to what it can do without touching its code. The most common
+are data connectors, which feed a relay from a file, an S3 bucket, an HTTP
+endpoint, a WebSocket, Kafka, RabbitMQ or Postgres, and deliver its results to
+another. Other plugins serve a relay over HTTP, or tell another service by
+webhook what happens in the system. Plugins can be added, swapped and removed
+while the relay runs, and when the one you need does not exist, you can
+[write your own](../topics/plugins/writing_a_plugin.md). A relay can also read
+from another relay, so a larger system is several relays connected, the
+results of one becoming the input of the next.
+
+**State per key.** Messages can be keyed, by customer, device or order, so that
+each key gets a **cell** of its own: its own state, its own queue, one message
+at a time, while the cells of different keys work in parallel. By default every
+change to a cell's state is written to the controller's disk as it happens.
+
+**The decision.** Inside a relay, your code is split into **tasklets**, small
+processing stages of your own, and the relay wires them into a graph: one after
+another, so the output of one feeds the next, side by side, or split apart and
+joined again. A tasklet takes each message together with its state, and its code
+decides what to keep and what to do. You write that code in Java, Rust, Node,
+Python, Ruby, PHP, Go or Elixir, and relays in different languages run side by
+side in one deployment.
+
+**The action.** A tasklet that calls something outside its relay, a model, a
+tool or a payment service, makes the call through `ctx.effect`, which keeps its
+result: run again after a crash, the tasklet gets the kept result and does not
+call out. A call that never answered is made again, and `ctx.stable_id()` lets
+the outside service drop the repeat
+([Recorded effects](../topics/core/effectively_once.md#recorded-effects)). An
+action of several steps runs as a [workflow](../topics/core/workflows.md): each
+finished step is on disk before the next one starts, and a step that cannot succeed
+undoes the ones before it through the compensations you declare. When a decision
+needs judgment, a step can ask a model, the way an AI agent does, with the
+conversation kept as state.
 
 By setting up relays in different ways, you can model the familiar forms
 of data processing with them: streams and ETL pipelines, workflows and
@@ -32,19 +70,6 @@ when its job is done, whether it keeps state and how safely, whether it runs
 as a single copy or as one copy per user or device, and what it reads from and
 writes to. The code inside stays plain logic in your own language, and the
 form comes from how the relay around it is set up.
-
-Relays are extended with [plugins](../topics/plugins/plugins.md): pieces
-you attach to a relay from outside, to add to what it can do without
-touching its code. The most common are data connectors, which feed a relay
-from a file, an S3 bucket, an HTTP endpoint, a WebSocket, Kafka, RabbitMQ or
-Postgres, and deliver its results to another. Other plugins serve a relay
-over HTTP, or tell another service by webhook what happens in the system.
-Plugins can be added, swapped and removed while the relay runs, and when the
-one you need does not exist, you can
-[write your own](../topics/plugins/writing_a_plugin.md).
-
-You write the code in Java, Rust, Node, Python, Ruby, PHP, Go or Elixir, and
-relays in different languages run side by side in one deployment.
 
 ## The pieces
 
