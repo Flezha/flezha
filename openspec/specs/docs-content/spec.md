@@ -374,3 +374,49 @@ same services.
 - **THEN** after the second controller stops, `runner-2` is still running, is attached to the
   first controller, and the sessions answer the page's next calls
 
+### Requirement: The first surfaces SHALL open with the event-to-action statement
+
+The README and `docs/public/getting_started/what_is_flezha.md` SHALL open, before the
+clustering statement and before the first code block, with the line
+"Scalable · Low latency · Self-hosted · Open source", the headline "Turn live data into safe
+actions." and the paragraph "Flezha is a distributed event-to-action runtime. Each event updates
+the state of its customer, device or order, and when something matters, Flezha acts, once, even
+through crashes. Add machines to scale; answers stay fast because state is kept close to your
+code.", word for word on both. The word "once" in that paragraph SHALL link to the "Recorded
+effects" section of `docs/public/topics/core/effectively_once.md`. The `description` in
+`mix.exs` SHALL be the headline followed by the paragraph's first sentence. The statement SHALL
+name no other product.
+
+#### Scenario: The README and the overview open alike
+
+- **WHEN** a reader opens the README and `what_is_flezha.md`
+- **THEN** both SHALL show the same line, headline and paragraph before the clustering statement, and the old tagline "A durable runtime for streams, workflows and agents" SHALL appear on neither
+
+#### Scenario: "Once" is bounded by a link
+
+- **WHEN** a reader follows "once" in the opening paragraph
+- **THEN** it SHALL land on the "Recorded effects" section of `effectively_once.md`
+
+#### Scenario: The assistant copies follow
+
+- **WHEN** `mix flezha.ai_kit --check` runs after the change
+- **THEN** it SHALL pass, and `priv/ai_kit/llms.txt` SHALL carry the new headline in place of the old tagline
+
+### Requirement: `what_is_flezha.md` SHALL describe Flezha as one loop
+
+After its opening, `docs/public/getting_started/what_is_flezha.md` SHALL describe the loop in
+four stages, in this order: events in (streams and connectors), state per key (cells), the
+decision (tasklets), and the action (recorded effects, workflows with compensation, and agents
+when a decision needs judgment). It SHALL keep naming streams, workflows and agents as forms a
+relay takes, and SHALL keep every anchor another page links to.
+
+#### Scenario: The four stages appear in order
+
+- **WHEN** a reader reads `what_is_flezha.md` from the top
+- **THEN** the events, state, decision and action stages SHALL appear in that order, each naming the mechanism that carries it
+
+#### Scenario: No inbound link breaks
+
+- **WHEN** the docs link check runs after the change
+- **THEN** every link into `what_is_flezha.md` SHALL still resolve
+
