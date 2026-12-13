@@ -14,8 +14,10 @@ import io
 import math
 import os
 import re
+import secrets
 import shutil
 import signal
+import string
 import subprocess
 import sys
 import tempfile
@@ -232,11 +234,23 @@ def plan(rows, durations):
     return [row for lane, cut in cuts for row in lane[:cut]], units
 
 
+def _ensure_erlang_cookie():
+    """Create ~/.erlang.cookie once, before any row starts a BEAM. A node that
+    finds no cookie writes one read-only, so two nodes started at once race and
+    the loser fails with eacces."""
+    path = os.path.join(os.path.expanduser("~"), ".erlang.cookie")
+    with contextlib.suppress(FileExistsError):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+        with os.fdopen(fd, "w") as f:
+            f.write("".join(secrets.choice(string.ascii_uppercase) for _ in range(20)))
+
+
 def run_gates(rows, logs=None, jobs=1, wall=None):
     """Run `rows` and return the status the contract at the top says: in order,
     or with `jobs` > 1 as `plan` lays them out, `jobs` units at a time. The run's
     wall time is the summary's last line; over `wall` seconds it is a finding."""
     started = time.monotonic()
+    _ensure_erlang_cookie()
     if logs:
         os.makedirs(logs, exist_ok=True)
     report = {"unavailable": [], "failed": [], "errored": []}
