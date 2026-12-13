@@ -20,11 +20,8 @@ defmodule Flezha.State.WalTransfer do
   this is NOT ongoing replication.
   """
 
-  require Logger
-
   alias Flezha.Config.Durations
-  alias Flezha.State.DurabilityTier.Artifact
-  alias Flezha.State.{Paths, Ref}
+  alias Flezha.State.{Paths, RecordFrame, Ref}
 
   @chunk_bytes 64 * 1024
 
@@ -52,21 +49,7 @@ defmodule Flezha.State.WalTransfer do
       when is_binary(name) and is_integer(offset) and offset >= 0 do
     case Ref.file_path(ref, name) do
       nil -> {:error, :not_in_manifest}
-      path -> pread(path, offset)
-    end
-  end
-
-  defp pread(path, offset) do
-    case :file.open(path, [:raw, :read, :binary]) do
-      {:ok, fd} ->
-        try do
-          :file.pread(fd, offset, @chunk_bytes)
-        after
-          :file.close(fd)
-        end
-
-      {:error, reason} ->
-        {:error, reason}
+      path -> RecordFrame.read_at(path, offset, @chunk_bytes)
     end
   end
 
@@ -103,38 +86,12 @@ defmodule Flezha.State.WalTransfer do
   defp landed?(_), do: false
 
   @doc """
-  How new `source_node`'s copy of `relay_class` is (`Artifact.freshness_of/1`),
-  `%{}`, logged, when the source cannot be asked.
+  `module.fun(args...)` answered by `source_node`, such as how new its copy of
+  a relay is; `{:error, reason}` when it cannot answer.
   """
-  @spec freshness(node(), binary()) :: %{ref() => term()}
-  def freshness(source_node, relay_class) do
-    timeout = Durations.get(:wal_transfer_call_ms)
-
-    case call(source_node, Artifact, :freshness_of, [relay_class], timeout) do
-      {:ok, theirs} ->
-        theirs
-
-      {:error, reason} ->
-        Logger.warning(
-          "[state] #{relay_class}: #{source_node} could not be asked for its copy " <>
-            "(#{inspect(reason)}); the local copy is bound unchecked"
-        )
-
-        emit(:wal_pull_failed, %{relay_class: relay_class, reason: reason})
-        %{}
-    end
-  end
-
-  @doc "`source_node`'s `Artifact.lineage_of/1`, `%{}` when it cannot answer (a build without it)."
-  @spec lineage(node(), binary()) :: %{ref() => map() | nil}
-  def lineage(source_node, relay_class) do
-    timeout = Durations.get(:wal_transfer_call_ms)
-
-    case call(source_node, Artifact, :lineage_of, [relay_class], timeout) do
-      {:ok, theirs} -> theirs
-      {:error, _older_or_unreachable} -> %{}
-    end
-  end
+  @spec ask(node(), module(), atom(), list()) :: {:ok, term()} | {:error, term()}
+  def ask(source_node, module, fun, args),
+    do: call(source_node, module, fun, args, Durations.get(:wal_transfer_call_ms))
 
   @doc """
   Pull every file of `ref` from `source_node` into this node's state tree.

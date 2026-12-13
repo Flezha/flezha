@@ -306,6 +306,8 @@ skipped as a block.
 | `FLEZHA_RELAY_HISTORY_DIR` | path | `storage/app/relay_history` |
 | `FLEZHA_RELAY_HISTORY_ENABLED` | bool | `true` |
 | `FLEZHA_RELAY_HISTORY_RETENTION_DAYS` | days | `30` |
+| `FLEZHA_REPLICA_LAG_ALARM_MS` | ms | `10000` |
+| `FLEZHA_REPLICA_RELEASE_GRACE_MS` | ms | `60000` |
 | `FLEZHA_RETENTION_CHECK_INTERVAL_MS` | ms | `60000` |
 | `FLEZHA_RUNNER_REMOVAL_GRACE_MS` | ms | `30000` |
 | `FLEZHA_RUNNER_RETIRING_MARK_TTL_MS` | ms | `30000` |
@@ -317,6 +319,7 @@ skipped as a block.
 | `FLEZHA_SOCKET_FILES_PATH` | path | derived per run |
 | `FLEZHA_SPLIT_BEHAVIOUR` | one of `divergence`, `static`, `dynamic` | `divergence` |
 | `FLEZHA_STATE_DIR` | path | `storage/app/state` |
+| `FLEZHA_STATE_REPLICAS` | one of `0`, `1` | `0` |
 | `FLEZHA_STEPS_ACK_TIMEOUT_MS` | ms | `30000` |
 | `FLEZHA_STEPS_RETENTION_HOURS` | int | `72` |
 | `FLEZHA_STREAM_CHANNEL_MAX_HEAP_BYTES` | int | `0` |

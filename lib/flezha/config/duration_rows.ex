@@ -322,6 +322,12 @@ defmodule Flezha.Config.DurationRows do
      key: {:durability_tier, :ship_interval_ms}, env: "FLEZHA_DURABILITY_SHIP_INTERVAL_MS", min: 1},
     # The first wait before a failed ship is tried again; it doubles from here.
     {:durability_ship_retry_ms, :ms, 500, key: true},
+    # Peer replicas: the lag past which `/healthz` degrades, how long a copy this
+    # node no longer replicates is kept, and how often both are checked.
+    {:replica_lag_alarm_ms, :ms, 10_000, key: true, env: "FLEZHA_REPLICA_LAG_ALARM_MS", min: 1},
+    {:replica_release_grace_ms, :ms, 60_000,
+     key: true, env: "FLEZHA_REPLICA_RELEASE_GRACE_MS", min: 1},
+    {:replica_sweep_ms, :ms, 5_000, key: true},
 
     # ---- shutdown ----------------------------------------------------------
     {:drain_budget_slack_ms, :ms, 1_000, []},

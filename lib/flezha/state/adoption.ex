@@ -25,20 +25,29 @@ defmodule Flezha.State.Adoption do
   require Logger
 
   alias Flezha.Relay.Lookup
-  alias Flezha.State.{DurabilityTier, Paths, Ref, Supervisor, WalTransfer}
+  alias Flezha.State.{DurabilityTier, Paths, Ref, Replica, Supervisor, WalTransfer}
   alias Flezha.State.DurabilityTier.Artifact
 
   @doc """
   Replace `relay_class`'s local copy with the newest one: the copy on the
-  node `source` names, or the backend's. A copy that is not newer,
+  node `source` names, or the backend's, or this node's replica of it
+  (`Flezha.State.Replica`), which is promoted with a rename and dropped once
+  the relay has arrived. A copy that is not newer,
   or that does not land whole (`:not_landed`), leaves the local one as it is.
   `owner` is the Overwatch the adoption runs for.
   """
   @spec adopt_newest(binary(), {:node, node()} | :backend, pid()) :: :ok | :not_landed
   def adopt_newest(relay_class, source, owner \\ self()) do
     :ok = recover(relay_class)
+    {source, newest} = with_replica(relay_class, source, newest(relay_class, source))
+    verdict = adopt(relay_class, source, newest, owner)
+    # A replica left here once the relay arrives is older than what it runs on.
+    if verdict == :ok, do: Replica.drop(relay_class)
+    verdict
+  end
 
-    with {theirs, their_lineage} when theirs != %{} <- newest(relay_class, source),
+  defp adopt(relay_class, source, newest, owner) do
+    with {theirs, their_lineage} when theirs != %{} <- newest,
          ours = Artifact.freshness_of(relay_class),
          mine = Artifact.lineage_of(relay_class),
          true <- Artifact.copy_supersedes?(theirs, ours, their_lineage, mine),
@@ -76,10 +85,66 @@ defmodule Flezha.State.Adoption do
   defp newest(relay_class, :backend), do: DurabilityTier.shipped(relay_class)
 
   defp newest(relay_class, {:node, source}) do
-    theirs = WalTransfer.freshness(source, relay_class)
-    {theirs, if(theirs == %{}, do: %{}, else: WalTransfer.lineage(source, relay_class))}
+    case WalTransfer.ask(source, Artifact, :freshness_of, [relay_class]) do
+      {:ok, theirs} when theirs == %{} ->
+        {theirs, %{}}
+
+      {:ok, theirs} ->
+        {theirs, their_lineage(source, relay_class)}
+
+      {:error, reason} ->
+        Logger.warning(
+          "[state] #{relay_class}: #{source} could not be asked for its copy " <>
+            "(#{inspect(reason)}); the local copy is bound unchecked"
+        )
+
+        :telemetry.execute([:flezha, :state, :wal_pull_failed], %{count: 1}, %{
+          relay_class: relay_class,
+          reason: reason
+        })
+
+        {%{}, %{}}
+    end
   end
 
+  # A node that cannot answer for its lineage (a build without lineage records)
+  # is compared by freshness alone.
+  defp their_lineage(source, relay_class) do
+    case WalTransfer.ask(source, Artifact, :lineage_of, [relay_class]) do
+      {:ok, lineage} -> lineage
+      {:error, _older_or_unreachable} -> %{}
+    end
+  end
+
+  # This node's replica wins over the source node's copy when it is newer, or
+  # when that one cannot be asked, and over the backend's when it is as new: it
+  # lands with a rename rather than a transfer.
+  defp with_replica(relay_class, source, {theirs, their_lineage} = remote) do
+    {replica, lineage} = replica_copy(relay_class)
+
+    newer? =
+      replica != %{} and
+        (theirs == %{} or
+           (Artifact.copy_supersedes?(replica, theirs, lineage, their_lineage) and
+              (source == :backend or
+                 not Artifact.copy_supersedes?(theirs, replica, their_lineage, lineage))))
+
+    if newer?, do: {:replica, {replica, lineage}}, else: {source, remote}
+  end
+
+  # The replica's freshness and lineage, keyed by `relay_class`'s own references.
+  defp replica_copy(relay_class) do
+    replica = Paths.aside_class(relay_class, :replica)
+
+    if File.dir?(Paths.class_dir(replica)) do
+      rekey = &Map.new(&1, fn {ref, value} -> {Replica.rename(ref, relay_class), value} end)
+      {rekey.(Artifact.freshness_of(replica)), rekey.(Artifact.lineage_of(replica))}
+    else
+      {%{}, %{}}
+    end
+  end
+
+  defp fetch(relay_class, :replica), do: Replica.promote(relay_class)
   defp fetch(relay_class, :backend), do: DurabilityTier.hydrate_relay(relay_class)
   defp fetch(relay_class, {:node, source}), do: WalTransfer.pull_relay(source, relay_class)
 

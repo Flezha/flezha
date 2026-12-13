@@ -74,7 +74,7 @@ defmodule Flezha.Healthz.Server do
   alias Flezha.Config.Durations
   alias Flezha.Convergence.{RecoveryGate, Snapshot, StallClassifier, Verdict}
   alias Flezha.Http.Listener
-  alias Flezha.State.DurabilityTier
+  alias Flezha.State.{DurabilityTier, Replica}
 
   @doc """
   The bind address the endpoint listens on when nothing configures one.
@@ -153,6 +153,7 @@ defmodule Flezha.Healthz.Server do
       intent_mismatch: Map.get(current, :intent_mismatch, []),
       pending_restore: Map.get(current, :pending_restore, false),
       rpo_breaches: DurabilityTier.breaches(),
+      lagging_replicas: Replica.lagging(),
       stale_sensors: stale_sensors(),
       data_plane: data_plane_verdict(current)
     }

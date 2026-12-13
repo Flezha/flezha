@@ -66,6 +66,7 @@ Compiling 34 files (.ex)
 | `flezha_durability` | `hydrated` | event |  | A relay's state was restored from remote storage. |
 | `flezha_durability` | `hydration_failed` | event |  | Restoring a relay's state from remote storage failed. |
 | `flezha_durability` | `remote_commit` | metric | `flezha_durability_remote_commit` | Remote storage confirmed it holds a copy. |
+| `flezha_durability` | `replica_lag` | metric | `flezha_durability_replica_lag` | How far another controller's live copy of relay state is behind. |
 | `flezha_durability` | `rpo_exceeded` | event |  | Remote copies fell further behind than the recovery point allows. |
 | `flezha_durability` | `ship_failed` | event |  | Sending a copy of a relay's state to remote storage failed. |
 | `flezha_state` | `baseline_seed` | event |  | A relay's saved state took its first sequence number. |

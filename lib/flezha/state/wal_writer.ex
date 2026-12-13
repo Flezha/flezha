@@ -18,7 +18,7 @@ defmodule Flezha.State.WalWriter do
   alias Flezha.Config.Durations
   alias Flezha.State.Frame
   alias Flezha.SDK.SafeCall
-  alias Flezha.State.{Metrics, RecordFrame, SeqIndex, Snapshot, WriterRegistry}
+  alias Flezha.State.{Metrics, RecordFrame, Replica, SeqIndex, Snapshot, WriterRegistry}
   alias Flezha.State.WalWriter.{Admission, Boot, Epoch, RemoteGate, Settlement, State}
 
   @type t :: State.t()
@@ -644,6 +644,7 @@ defmodule Flezha.State.WalWriter do
   # Records synced here stay owed to their streams until a ship covers them.
   @impl true
   def terminate(reason, %{file_handle: file} = state) when not is_nil(file) do
+    Replica.unpublish({:cell, state.cell_id})
     synced = :file.datasync(file)
     _ = :file.close(file)
     _ = Admission.release_held(state)
@@ -661,12 +662,20 @@ defmodule Flezha.State.WalWriter do
     :ok
   end
 
+  # The synced length is published after the waiters are answered, so no
+  # acknowledgement waits on it.
   defp do_fsync(state) do
     t0 = System.monotonic_time(:microsecond)
+    length = Metrics.get(state.metrics, :wal_size_bytes)
 
     case :file.datasync(state.file_handle) do
-      :ok -> state |> Epoch.disk_back() |> Admission.synced(t0)
-      {:error, reason} -> Epoch.drop_unsynced(state, reason)
+      :ok ->
+        state = state |> Epoch.disk_back() |> Admission.synced(t0)
+        Replica.publish({:cell, state.cell_id}, length, state.file_handle)
+        state
+
+      {:error, reason} ->
+        Epoch.drop_unsynced(state, reason)
     end
   end
 

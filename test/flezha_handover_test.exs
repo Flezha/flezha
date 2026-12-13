@@ -61,7 +61,7 @@ defmodule FlezhaTest.Handover do
     # converges just after, so poll for it.
     assert arrived?(relay_id), "expected live HotSwap handover, not a WAL cold restore"
 
-    assert "before_drain" in text_inputs(relay_id)
+    assert "before_drain" in RelayTestHelper.text_inputs(relay_id, @default_namespace)
 
     NodeTestHelper.stop_peer_node(peer_pid, peer_node)
   end
@@ -103,7 +103,7 @@ defmodule FlezhaTest.Handover do
     end
 
     assert arrived?(relay_id), "the destination took an empty second handover"
-    assert "before_drain" in text_inputs(relay_id)
+    assert "before_drain" in RelayTestHelper.text_inputs(relay_id, @default_namespace)
 
     NodeTestHelper.stop_peer_node(peer_pid, peer_node)
   end
@@ -182,8 +182,8 @@ defmodule FlezhaTest.Handover do
            "the relay must become addressable at its new home after the forced handover"
 
     RelayTestHelper.send_sync_io(relay_id, @default_namespace, "after_force", %{})
-    assert "seed" in text_inputs(relay_id)
-    assert "after_force" in text_inputs(relay_id)
+    assert "seed" in RelayTestHelper.text_inputs(relay_id, @default_namespace)
+    assert "after_force" in RelayTestHelper.text_inputs(relay_id, @default_namespace)
 
     NodeTestHelper.stop_peer_node(peer_pid, peer_node)
   end
@@ -286,8 +286,12 @@ defmodule FlezhaTest.Handover do
 
     sent = stop_feeder(feeder, 5)
     # A taken input reaches the state once its runner has run it.
-    NodeTestHelper.wait_until(fn -> sent -- text_inputs(relay_id) == [] end, 10_000)
-    inputs = text_inputs(relay_id)
+    NodeTestHelper.wait_until(
+      fn -> sent -- RelayTestHelper.text_inputs(relay_id, @default_namespace) == [] end,
+      10_000
+    )
+
+    inputs = RelayTestHelper.text_inputs(relay_id, @default_namespace)
     assert "before_drain" in inputs
     assert sent -- inputs == [], "confirmed inputs lost in the move: #{inspect(sent -- inputs)}"
 
@@ -319,8 +323,13 @@ defmodule FlezhaTest.Handover do
     File.write!(release, "")
     assert :ok = Task.await(drain, 45_000)
     assert landed_here?(relay_id)
-    NodeTestHelper.wait_until(fn -> sent -- text_inputs(relay_id) == [] end, 10_000)
-    inputs = text_inputs(relay_id)
+
+    NodeTestHelper.wait_until(
+      fn -> sent -- RelayTestHelper.text_inputs(relay_id, @default_namespace) == [] end,
+      10_000
+    )
+
+    inputs = RelayTestHelper.text_inputs(relay_id, @default_namespace)
     assert sent -- inputs == [], "confirmed inputs lost in the move: #{inspect(sent -- inputs)}"
     NodeTestHelper.stop_peer_node(peer_pid, peer_node)
   end
@@ -454,11 +463,6 @@ defmodule FlezhaTest.Handover do
       end,
       10_000
     )
-  end
-
-  defp text_inputs(relay_id) do
-    {:ok, json} = RelayManager.get_cell_state(@default_namespace, relay_id)
-    get_in(Payloader.json_to_map(json), ["store_input_tasklet", "text_inputs"])
   end
 
   # The relay's state as its runner holds it, "" when unreadable: the

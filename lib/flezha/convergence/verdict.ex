@@ -280,7 +280,7 @@ defmodule Flezha.Convergence.Verdict do
 
   The second argument carries the rows that are not judgements about a subject
   — recovery states, tick age, the namespaces without quorum, pending restore,
-  RPO breaches, intent mismatch, stale sensors and the fabric streak — because
+  RPO breaches, lagging replicas, intent mismatch, stale sensors and the fabric streak — because
   seven of the ten rows below are about the node, not about a subject.
 
   The order is the ranking: an authoritative dead loop and a wedged controller
@@ -320,16 +320,8 @@ defmodule Flezha.Convergence.Verdict do
       Map.get(facts, :pending_restore, false) ->
         {:recovering, Map.merge(%{status: "recovering", reason: "restoring_registry"}, sizes(c))}
 
-      Map.get(facts, :rpo_breaches, []) != [] ->
-        {:degraded,
-         Map.merge(
-           %{
-             status: "degraded",
-             reason: "durability_rpo_exceeded",
-             rpo_breached_refs: length(facts[:rpo_breaches])
-           },
-           Map.take(sizes(c), [:bound_relays, :producing_relays])
-         )}
+      alarm = durability_alarm(facts) ->
+        {:degraded, Map.merge(alarm, Map.take(sizes(c), [:bound_relays, :producing_relays]))}
 
       reasons != [] ->
         {:degraded, degraded_body(records, c, facts, reasons)}
@@ -343,6 +335,22 @@ defmodule Flezha.Convergence.Verdict do
   # The controller's own driver thread is wedged and has stayed wedged. Ranked
   # with `tick_stale`: a heal issued from this controller would travel through
   # the very thread that is not moving, so only a restart clears it.
+  # The node's durability alarms in rank order: the fact listing what is
+  # behind, the reason, and the key the list's size is reported under.
+  @durability_alarms [
+    {:rpo_breaches, "durability_rpo_exceeded", :rpo_breached_refs},
+    {:lagging_replicas, "replica_lag_exceeded", :lagging_replicas}
+  ]
+
+  defp durability_alarm(facts) do
+    Enum.find_value(@durability_alarms, fn {fact, reason, size} ->
+      case Map.get(facts, fact, []) do
+        [] -> nil
+        behind -> %{:status => "degraded", :reason => reason, size => length(behind)}
+      end
+    end)
+  end
+
   defp fabric_body(facts) do
     {:fabric, layer, polls} = facts[:data_plane]
 

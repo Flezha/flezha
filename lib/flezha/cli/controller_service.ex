@@ -47,6 +47,7 @@ defmodule Flezha.Service.Controller do
   alias Flezha.Shutdown.Coordinator
   alias Flezha.State.DurabilityTier
   alias Flezha.State.Paths
+  alias Flezha.State.Replica
   alias Flezha.Transport.LivenessCounters
   alias ProcessHub.Service.Recovery
 
@@ -512,6 +513,8 @@ defmodule Flezha.Service.Controller do
       durability_backend: DurabilityTier.configured_backend(),
       durability_posture: DurabilityTier.posture(),
       durability_rpo_breaches: length(DurabilityTier.breaches()),
+      durability_replicas: if(Replica.enabled?(), do: :on, else: :off),
+      durability_replica_lag_ms: Replica.lag() |> Map.values() |> Enum.max(fn -> 0 end),
       durability_levels: Map.new(ClassRegistry.running(), &{&1, ClassRegistry.durable_level(&1)}),
       durability_superseded: Enum.count(DurabilityTier.status(), &(&1.superseded_by != nil))
     }

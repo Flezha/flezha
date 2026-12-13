@@ -117,8 +117,17 @@ defmodule Flezha.State.Paths do
 
   # The siblings a class directory is set aside under while a newer copy of its
   # state is fetched, discarded under once that copy is in place, and the record
-  # of its landing (`Flezha.State.Adoption`); no scanner reads one as a class.
-  @aside %{set_aside: ".superseded", discarded: ".discarded", landed: ".landed"}
+  # of its landing (`Flezha.State.Adoption`), and where another controller's
+  # copy of it is kept and pulled into (`Flezha.State.Replica`); no scanner
+  # reads one as a class.
+  @aside %{
+    set_aside: ".superseded",
+    discarded: ".discarded",
+    landed: ".landed",
+    replica: ".replica",
+    replica_pull: ".replica-pull"
+  }
+  @aside_dirs @aside |> Map.delete(:landed) |> Map.values()
 
   @doc """
   Create the class→namespace claims table. Created at application boot
@@ -489,6 +498,24 @@ defmodule Flezha.State.Paths do
   @spec aside_path(binary(), :set_aside | :discarded | :landed) :: binary()
   def aside_path(relay_class, which), do: class_dir(relay_class) <> Map.fetch!(@aside, which)
 
+  @doc """
+  The class name a sibling directory of `relay_class` is read and written under:
+  another controller's copy (`:replica`) and the pull staged beside it
+  (`:replica_pull`). Its namespace is claimed for it like any class's.
+  """
+  @spec aside_class(binary(), :replica | :replica_pull) :: binary()
+  def aside_class(relay_class, which), do: relay_class <> Map.fetch!(@aside, which)
+
+  @doc "Every class with a `which` sibling on this node, with its namespace."
+  @spec aside_classes(:replica | :replica_pull) :: [{binary(), binary()}]
+  def aside_classes(which) do
+    suffix = Map.fetch!(@aside, which)
+
+    for {name, namespace} <- namespace_entries(),
+        String.ends_with?(name, suffix),
+        do: {String.replace_suffix(name, suffix, ""), namespace}
+  end
+
   @doc "The path of `pid`'s snapshot file `name`, `nil` when `name` is no snapshot's."
   @spec snapshot_file_path(cell_id(), binary()) :: binary() | nil
   def snapshot_file_path({_, _, cell_key} = pid, name) do
@@ -625,15 +652,20 @@ defmodule Flezha.State.Paths do
   @spec class_dirs() :: [{binary(), binary()}]
   def class_dirs() do
     found =
-      for namespace <- namespaces(),
-          dir = namespace_dir(namespace),
-          class <- list_dir(dir),
-          class_dir = Path.join(dir, class),
+      for {class, namespace} <- namespace_entries(),
+          class_dir = Path.join(namespace_dir(namespace), class),
           File.dir?(class_dir),
-          not String.ends_with?(class, [@aside.set_aside, @aside.discarded]),
+          not String.ends_with?(class, @aside_dirs),
           do: {class, class_dir}
 
     Enum.uniq_by(found, &elem(&1, 0))
+  end
+
+  # Every name directly under a namespace directory, with its namespace.
+  defp namespace_entries() do
+    for namespace <- namespaces(),
+        name <- list_dir(namespace_dir(namespace)),
+        do: {name, namespace}
   end
 
   @doc """

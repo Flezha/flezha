@@ -33,6 +33,11 @@
 
 ### Added
 
+- `FLEZHA_STATE_REPLICAS=1` keeps each relay's state on one other controller as well, the one
+  the relay moves to if its own controller leaves, so a controller that dies with its disk loses
+  at most the last few milliseconds of state without a durability backend. A replica further
+  behind than `FLEZHA_REPLICA_LAG_ALARM_MS` turns `/healthz` degraded, and
+  `flz controller status` shows the replicas and their lag. Off by default.
 - Routed calls: a `call(...)` end that lists the factories it may reach and sends each request
   to the relay and channel the request names, in all eight SDKs. `ctx.callable()` gives an agent
   the listed channels as tools, and `Routed.fromTool` turns a model's tool call into a request.

@@ -216,9 +216,6 @@ defmodule FlezhaTest.State.WalTransferTest do
     assert log =~ "could not be asked for its copy"
     assert log =~ "the local copy is bound unchecked"
     assert File.read!(Paths.wal_path(cell_id)) == local
-    # A node that cannot answer for its lineage (unreachable, or a build
-    # without lineage records) is compared as before.
-    assert WalTransfer.lineage(:"nobody@127.0.0.1", class) == %{}
   end
 
   describe "a relay moving back to a node that kept a copy" do

@@ -315,9 +315,30 @@ defmodule Flezha.State.RecordFrame do
   @spec cut_in_place(Path.t(), :file.io_device(), non_neg_integer()) ::
           {:ok, :file.io_device()} | {:error, term()}
   def cut_in_place(path, device, bound) do
+    with {:ok, file} <- truncate_at(path, bound) do
+      _ = :file.close(device)
+      {:ok, file}
+    end
+  end
+
+  @doc "Up to `count` bytes of `path` at `position`, read through a descriptor of its own."
+  @spec read_at(Path.t(), non_neg_integer(), pos_integer()) ::
+          {:ok, binary()} | :eof | {:error, term()}
+  def read_at(path, position, count) do
+    with {:ok, fd} <- :file.open(path, [:raw, :read, :binary]) do
+      try do
+        :file.pread(fd, position, count)
+      after
+        :file.close(fd)
+      end
+    end
+  end
+
+  @doc "`path` opened for writing and truncated at `bound`, which must not pass its end."
+  @spec truncate_at(Path.t(), non_neg_integer()) :: {:ok, :file.io_device()} | {:error, term()}
+  def truncate_at(path, bound) do
     with {:ok, file} <- :file.open(path, [:raw, :read, :write, :binary]) do
       with {:ok, _} <- :file.position(file, bound), :ok <- :file.truncate(file) do
-        _ = :file.close(device)
         {:ok, file}
       else
         refused -> tap(refused, fn _ -> :file.close(file) end)

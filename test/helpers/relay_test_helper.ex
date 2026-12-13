@@ -4,6 +4,7 @@ defmodule FlezhaTest.Helper.RelayTestHelper do
   retry until the relay is bound and the ingest is accepted.
   """
 
+  alias Flezha.Payloader
   alias Flezha.Plugin.Host
   alias Flezha.Service.RelayManager
   alias FlezhaTest.Helper.NodeTestHelper
@@ -18,6 +19,14 @@ defmodule FlezhaTest.Helper.RelayTestHelper do
   def cast_io(relay_id, namespace, msg, metadata) do
     with {:ok, pid} <- RelayManager.get_relay_pid(namespace, relay_id),
          do: Host.inject(pid, msg, metadata, :fire_and_forget)
+  end
+
+  @doc "The texts a `store_input` relay keeps, `nil` while its state cannot be read."
+  def text_inputs(relay_id, namespace) do
+    case RelayManager.get_cell_state(namespace, relay_id) do
+      {:ok, json} -> get_in(Payloader.json_to_map(json), ["store_input_tasklet", "text_inputs"])
+      _unreadable -> nil
+    end
   end
 
   @doc """

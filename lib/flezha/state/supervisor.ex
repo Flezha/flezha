@@ -16,6 +16,7 @@ defmodule Flezha.State.Supervisor do
   alias Flezha.State.InputLog
   alias Flezha.State.Metrics
   alias Flezha.State.Paths
+  alias Flezha.State.Replica
   alias Flezha.State.WalWriter
   alias Flezha.State.WalWriter.RemoteGate
   alias Flezha.State.WriterRegistry
@@ -41,8 +42,8 @@ defmodule Flezha.State.Supervisor do
   end
 
   @doc """
-  Create the class→namespace claims, input-log watermark, class registry and
-  owed-credit tables, owned by the caller. The data plane reads every one of
+  Create the class→namespace claims, input-log watermark, class registry,
+  replica publication and owed-credit tables, owned by the caller. The data plane reads every one of
   them, so their owner must outlive every writer and this supervisor too: the
   application creates them at boot. Idempotent.
   """
@@ -51,6 +52,7 @@ defmodule Flezha.State.Supervisor do
     :ok = Paths.ensure_claims_table()
     :ok = InputLog.ensure_watermark_table()
     :ok = ClassRegistry.ensure_table()
+    :ok = Replica.ensure_table()
     RemoteGate.ensure_owed_table()
   end
 
@@ -161,13 +163,25 @@ defmodule Flezha.State.Supervisor do
   defdelegate registry_name(), to: WriterRegistry, as: :name
 
   @doc """
-  Child specs to add to the application module — the underlying `Registry`
-  plus this `DynamicSupervisor`.
+  Child specs to add to the application module — the underlying `Registry`,
+  this `DynamicSupervisor`, and the replica processes (`Flezha.State.Replica`),
+  which must start before the fsync batcher that hands them each tick.
   """
   def application_children() do
     [
       WriterRegistry.child_spec_for_application(),
       __MODULE__
+      | replica_children()
     ]
+  end
+
+  # With replicas off, the copies kept while they were on are deleted.
+  defp replica_children() do
+    if Replica.enabled?() do
+      [Replica.Receiver, Replica.Sender]
+    else
+      Replica.drop_all()
+      []
+    end
   end
 end

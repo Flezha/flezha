@@ -10,7 +10,6 @@ relay. The backend defaults to none and announces the posture, a selected backen
 refuses the boot, an exceeded recovery point objective is reported, disabling the tier loses
 nothing, and the `remote` durability level gates acknowledgement on the shipped copy. The same tier
 ships the cluster's declared intent off-cluster as ProcessHub's remote manifest adapter.
-
 ## Requirements
 ### Requirement: Backends implement blob storage only
 A backend SHALL implement exactly the blob-level contract — `put`, `get`, `list`, `delete`, and epoch-conditional `put_if` — and SHALL NOT implement or duplicate any WAL semantics (framing, folding, truncation, torn-tail repair). All artifact and manifest semantics SHALL live in the tier, shared across backends.
@@ -363,13 +362,19 @@ and SHALL never touch an acknowledgement path.
 
 `docs/public/topics/core/durability.md` SHALL state what a lost controller disk costs in one
 table with the three durability levels as rows and the commit points (input, checkpoint,
-stage) as columns, and `flz controller status` SHALL show the level posture of each
-running class beside the RPO.
+stage) as columns, and SHALL state beside it what a caught-up replica changes for the `local`
+level. `flz controller status` SHALL show the level posture of each running class beside the RPO,
+and the replica posture when replicas are on.
 
 #### Scenario: The table and the status agree
 
 - **WHEN** a `remote` flow class and a `local` steps class run and `flz controller status` is read
 - **THEN** the status SHALL show `remote` for the first and `local` for the second, and the docs table SHALL state "nothing acknowledged" for the first's row and "the work since the last ship, at most the RPO target" for the second's
+
+#### Scenario: Replicas are named in the posture and the docs
+
+- **WHEN** replicas are on and `flz controller status` is read
+- **THEN** the status SHALL show the replica posture and lag, and the docs SHALL state that with a caught-up replica a `local` class loses the work since the last replicated tick when one controller is lost
 
 ### Requirement: The durability tier is the remote manifest adapter
 

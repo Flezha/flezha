@@ -8,9 +8,7 @@ buffers no input while no copy runs, and a move that never finishes is taken bac
 part in the hub's migration-consent protocol, deferring a move while it is in the middle of work
 that must not be torn and signalling readiness at its safe barriers, and a move to another
 controller brings the durable state over before the relay binds.
-
 ## Requirements
-
 ### Requirement: A namespace moves its relays by cold swap unless it chooses hot swap
 
 Every namespace record SHALL carry a `migration` setting, `cold` or `hot`. A record without
@@ -345,9 +343,12 @@ A deferred Overwatch that reaches `max_defer_time` (or the drain deadline) SHALL
 The destination of a move to another controller SHALL start knowing the source node, whether
 the move is a hub redistribution, a drain or a forced migration, and its bind SHALL pull the
 source's journal, input log and Cell files through the existing synchronous foreign-state pull
-before it reads any resume state, sends `AddRelay` or re-forwards any input. A handover that
-arrives after the start SHALL NOT pull, restore or re-forward a second time. A destination that
-already holds the instance's durable state SHALL pull nothing.
+before it reads any resume state, sends `AddRelay` or re-forwards any input. A destination that
+holds a replica of the instance SHALL adopt the newest of the source node's copy, the backend's
+and its replica, compared by lineage, writer epoch and top sequence, and SHALL promote a winning
+replica locally without a pull. A handover that arrives after the start SHALL NOT pull, restore
+or re-forward a second time. A destination that already holds the instance's durable state SHALL
+pull nothing.
 
 #### Scenario: A durable loop moved after its runner died resumes without re-running input
 
@@ -358,3 +359,14 @@ already holds the instance's durable state SHALL pull nothing.
 
 - **WHEN** a destination with no local state for the instance starts it after a move
 - **THEN** the `AddRelay` it sends SHALL carry the source's task journal and a resume cell count equal to the source's persisted Cells
+
+#### Scenario: A failed owner's relay resumes from its replica
+
+- **WHEN** replicas are on, no backend is set, controller A is hard-killed and stays away past the failure grace, and B holds the replica of a keyed relay A ran
+- **THEN** the relay SHALL resume on B with every Cell state A had synced up to its last replicated tick, and no network pull from A SHALL be attempted
+
+#### Scenario: A newer backend copy beats a stale replica
+
+- **WHEN** the backend holds a copy of a relay newer than the replica on its destination
+- **THEN** the destination SHALL adopt the backend's copy
+

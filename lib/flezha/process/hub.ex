@@ -15,6 +15,7 @@ defmodule Flezha.Process.Hub do
   alias ProcessHub.Constant.StorageKey
   alias ProcessHub.Service.Storage
   alias ProcessHub.Service.Storage.Entry
+  alias ProcessHub.Strategy.Distribution.Base, as: DistributionStrategy
   alias ProcessHub.Strategy.Migration.{ColdSwap, HotSwap}
 
   @type hub_id :: atom()
@@ -58,6 +59,19 @@ defmodule Flezha.Process.Hub do
         {child_id, expire} <- Storage.match(misc, {{kind, :"$1"}, :_, :"$2"}),
         expire > since,
         do: child_id
+  end
+
+  @doc """
+  The first `count` nodes `hub_id`'s distribution strategy places `child_id`
+  on, in its order; `[]` for a hub that is not running.
+  """
+  @spec placement(hub_id(), ProcessHub.child_id(), pos_integer()) :: [node()]
+  def placement(hub_id, child_id, count) do
+    with_live(hub_id, [], fn hub_id ->
+      hub = ProcessHub.Hub.get(hub_id)
+      strategy = Storage.get(hub.storage.misc, StorageKey.strdist())
+      strategy |> DistributionStrategy.belongs_to(hub, [child_id], count) |> Map.get(child_id, [])
+    end)
   end
 
   @doc "True while `hub_id`'s coordinator is registered."

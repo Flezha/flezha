@@ -756,6 +756,12 @@
          label: "Upload confirmed",
          meaning: "Remote storage confirmed it holds a copy."
        ]},
+    [:flezha, :state, :replica_lag] =>
+      {:flezha_durability, :replica_lag, :metric,
+       [
+         label: "Replica behind",
+         meaning: "How far another controller's live copy of relay state is behind."
+       ]},
     [:flezha, :state, :restore_refused] =>
       {:flezha_state, :restore_refused, :event,
        [
@@ -984,6 +990,7 @@
     [:flezha, :state, :record_frame, :repaired] =>
       {:flezha_state, :record_frame_repaired, :event},
     [:flezha, :state, :remote_commit] => {:flezha_durability, :remote_commit, :metric},
+    [:flezha, :state, :replica_lag] => {:flezha_durability, :replica_lag, :metric},
     [:flezha, :state, :restore_refused] => {:flezha_state, :restore_refused, :event},
     [:flezha, :state, :rpo_exceeded] => {:flezha_durability, :rpo_exceeded, :event},
     [:flezha, :state, :seq_gap] => {:flezha_state, :seq_gap, :event},
@@ -1229,6 +1236,13 @@
           kind: :metric,
           label: "Upload confirmed",
           name: :remote_commit,
+          outcome: :normal
+        },
+        %{
+          description: "How far another controller's live copy of relay state is behind.",
+          kind: :metric,
+          label: "Replica behind",
+          name: :replica_lag,
           outcome: :normal
         },
         %{

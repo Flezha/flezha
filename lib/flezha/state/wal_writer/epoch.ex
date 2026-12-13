@@ -15,7 +15,8 @@ defmodule Flezha.State.WalWriter.Epoch do
 
   alias Flezha.Runner.FleetManager.Marks
   alias Flezha.State.{Frame, Wire}
-  alias Flezha.State.{FsyncBatcher, InputLog, Lineage, Metrics, Paths, RecordFrame, SeqIndex}
+  alias Flezha.State.{FsyncBatcher, InputLog, Lineage, Metrics, Paths, RecordFrame, Replica}
+  alias Flezha.State.SeqIndex
   alias Flezha.State.WalWriter.{Admission, RemoteGate, Settlement, State}
 
   # A frame from a session a takeover superseded, or from a runner that is not
@@ -220,6 +221,9 @@ defmodule Flezha.State.WalWriter.Epoch do
       end
 
     with {:ok, %{wal_path: path, file_handle: device, seq_index: index} = holder} <- folded do
+      # Before the rewrite: a reader of the published length never reads the new file at it.
+      Replica.unpublish({:cell, cell_id})
+
       case RecordFrame.cut_below(path, device, index, seq + 1, min_bytes) do
         {:ok, _cut, file, index} -> {:ok, %{holder | file_handle: file, seq_index: index}}
         not_cut -> {not_cut, holder}
@@ -333,6 +337,8 @@ defmodule Flezha.State.WalWriter.Epoch do
 
   # A rewind's disk step, run live and by a boot completing one.
   def rewind_disk(state, seq) do
+    Replica.unpublish({:cell, state.cell_id})
+
     case RecordFrame.cut_above(state.wal_path, state.file_handle, state.seq_index, seq + 1) do
       {:ok, file, seq_index} -> {:ok, do_rewind(state, seq, file, seq_index)}
       {:error, refusal} -> {:error, refusal, %{state | refusal: refusal}}

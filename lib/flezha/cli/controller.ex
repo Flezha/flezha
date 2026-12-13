@@ -105,6 +105,8 @@ defmodule Flezha.Service.Cli.Controller do
     IO.puts("durability_posture:            #{status.durability_posture}")
     IO.puts("durability_rpo_breaches:       #{status.durability_rpo_breaches}")
     IO.puts("durability_levels:             #{levels_line(status.durability_levels)}")
+    IO.puts("durability_replicas:           #{status.durability_replicas}")
+    IO.puts("durability_replica_lag_ms:     #{status.durability_replica_lag_ms}")
     IO.puts("durability_superseded:         #{status.durability_superseded}")
     IO.puts("state_root:                    #{status.state_root}")
     IO.puts("file_plugin_root:              #{status.file_plugin_root}")

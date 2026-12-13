@@ -8,7 +8,7 @@ defmodule Flezha.State.InputLog.Server do
   alias Flezha.Config
   alias Flezha.Process.Cspec
   alias Flezha.State.{CreditLedger, Frame, FsyncBatcher, InputLog, Paths, PersistenceResolver}
-  alias Flezha.State.{RecordFrame, SeqIndex, Supervisor}
+  alias Flezha.State.{RecordFrame, Replica, SeqIndex, Supervisor}
 
   alias Flezha.State.InputLog.{Effects, MsgIndex, Syncer}
 
@@ -155,7 +155,7 @@ defmodule Flezha.State.InputLog.Server do
       | file_handle: file,
         next_offset: last + 1,
         consumed: consumed,
-        syncer: Syncer.start(state.path),
+        syncer: Syncer.start(state.path, state.relay_class),
         positions: SeqIndex.new(size)
     }
     |> open_effects(File.exists?(Paths.effects_log_path(state.relay_class)))
@@ -262,6 +262,11 @@ defmodule Flezha.State.InputLog.Server do
   # releases one input per turn rewrites the file once per threshold.
   def handle_cast({:truncate_below, floor}, state) do
     min_bytes = PersistenceResolver.record_log_cut_after_bytes()
+    # Before the rewrite: a reader of the published length never reads the new file at it.
+    Enum.each(
+      [input_log: state.relay_class, effects_log: state.relay_class],
+      &Replica.unpublish/1
+    )
 
     case RecordFrame.cut_below(state.path, state.file_handle, state.positions, floor, min_bytes) do
       {:ok, _cut, file, positions} ->

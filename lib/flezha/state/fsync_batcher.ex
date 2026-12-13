@@ -26,11 +26,11 @@ defmodule Flezha.State.FsyncBatcher do
   use Flezha.Process.Timer, keys: [:tick]
 
   alias Flezha.Config.Durations
-  alias Flezha.State.{WalWriter, WriterRegistry}
+  alias Flezha.State.{Replica, WalWriter, WriterRegistry}
 
   # `last_tick_at`: monotonic ms the tick's rhythm counts from, the last tick or
-  # the start.
-  defstruct [:dirty_set, :tick_interval_ms, :last_tick_at, timers: %{}]
+  # the start. `replicas?`: whether each tick's writers go to `Replica.Sender`.
+  defstruct [:dirty_set, :tick_interval_ms, :last_tick_at, replicas?: false, timers: %{}]
 
   # ---------- Public API ----------
 
@@ -113,7 +113,8 @@ defmodule Flezha.State.FsyncBatcher do
          schedule(%__MODULE__{
            dirty_set: MapSet.new(WriterRegistry.registered_ids()),
            tick_interval_ms: interval,
-           last_tick_at: now_ms()
+           last_tick_at: now_ms(),
+           replicas?: Replica.enabled?()
          })}
     end
   end
@@ -176,6 +177,8 @@ defmodule Flezha.State.FsyncBatcher do
           :error -> false
         end
       end)
+
+    if count > 0 and state.replicas?, do: Replica.Sender.synced(state.dirty_set)
 
     # Only emit when work happened: a flush that found nothing carries no signal.
     if count > 0 do

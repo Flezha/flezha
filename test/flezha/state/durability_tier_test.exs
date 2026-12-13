@@ -104,6 +104,8 @@ defmodule Flezha.State.DurabilityTierTest do
         ExUnit.CaptureIO.capture_io(fn -> :ok = Cli.call("Controller.status", "[]", []) end)
 
       assert printed =~ "durability_posture:            local_only"
+      assert printed =~ "durability_replicas:           off"
+      assert printed =~ ~r/durability_replica_lag_ms: +\d+\n/
     end
 
     test "config/runtime.exs resolves an unset variable to :unset in prod and :none in dev" do

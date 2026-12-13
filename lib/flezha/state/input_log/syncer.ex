@@ -4,11 +4,16 @@ defmodule Flezha.State.InputLog.Syncer do
   process, since fdatasync syncs the inode, so the log's loop keeps appending.
   """
 
-  @doc "Start the companion on `path`, linked to the caller, the log it syncs for."
-  @spec start(Path.t()) :: pid()
-  def start(path) do
+  alias Flezha.State.Replica
+
+  @doc """
+  Start the companion on `path`, `relay_class`'s input log, linked to the
+  caller, the log it syncs for.
+  """
+  @spec start(Path.t(), binary()) :: pid()
+  def start(path, relay_class) do
     log = self()
-    spawn_link(fn -> syncer_loop(open_raw(path), nil, log) end)
+    spawn_link(fn -> syncer_loop(relay_class, open_raw(path), nil, log) end)
   end
 
   defp open_raw(path) do
@@ -19,41 +24,42 @@ defmodule Flezha.State.InputLog.Syncer do
   # `effects` is a second handle, on the effect log, once it exists; only an
   # effect append syncs it. `log` is the log's pid while syncs succeed, else
   # the answers held since the first that failed, until the log resumes.
-  defp syncer_loop(fh, effects, log) do
+  defp syncer_loop(class, fh, effects, log) do
     receive do
       {:sync, answers} ->
         # A backlog of ticks is one sync: datasync covers every write before it.
         answers = drain_syncs([answers])
-        syncer_loop(fh, effects, sync(fh, answers, answers, log))
+        syncer_loop(class, fh, effects, sync({:input_log, class}, fh, answers, answers, log))
 
       {:sync, answers, from, ref} ->
-        log = sync(fh, answers, answers, log)
+        log = sync({:input_log, class}, fh, answers, answers, log)
         send(from, {ref, :ok})
-        syncer_loop(fh, effects, log)
+        syncer_loop(class, fh, effects, log)
 
       # `seq` is the effect record the answers wait on, `nil` for none: a held
       # answer names it, so the log can cut the effect log back below it.
       {:sync_effects, answers, seq} ->
         held = for {from, _reply} <- answers, do: {from, {:effect_at, seq}}
-        syncer_loop(fh, effects, sync(effects, answers, held, log))
+        syncer_loop(class, fh, effects, sync({:effects_log, class}, effects, answers, held, log))
 
       # The log takes back what was held, to cut its file below it and refuse it.
       {:resume, from, ref} ->
         send(from, {ref, if(is_list(log), do: log, else: [])})
-        syncer_loop(fh, effects, from)
+        syncer_loop(class, fh, effects, from)
 
       {:reopen, path, from, ref} ->
         _ = :file.close(fh)
         fh = open_raw(path)
         send(from, {ref, :ok})
-        syncer_loop(fh, effects, log)
+        syncer_loop(class, fh, effects, log)
 
       {:reopen_effects, path, from, ref} ->
         if effects, do: _ = :file.close(effects)
         send(from, {ref, :ok})
-        syncer_loop(fh, open_raw(path), log)
+        syncer_loop(class, fh, open_raw(path), log)
 
       :stop ->
+        Enum.each([input_log: class, effects_log: class], &Replica.unpublish/1)
         if is_list(log), do: refuse(log, :stopped)
         _ = :file.close(fh)
         if effects, do: _ = :file.close(effects)
@@ -64,10 +70,15 @@ defmodule Flezha.State.InputLog.Syncer do
   # A failed datasync leaves every write since the last good one in doubt, and a
   # later one may report them synced when they are not: from then on every
   # answer is held for the log, which is told, until it resumes this loop.
-  defp sync(fh, answers, held, log) when is_pid(log) do
+  # Every byte written before the sync starts is covered by it, so the length
+  # is read first, and published once the answers are given.
+  defp sync(ref, fh, answers, held, log) when is_pid(log) do
+    length = :file.position(fh, :eof)
+
     case :file.datasync(fh) do
       :ok ->
         answer(answers)
+        with {:ok, synced} <- length, do: Replica.publish(ref, synced, fh)
         log
 
       {:error, reason} ->
@@ -76,7 +87,7 @@ defmodule Flezha.State.InputLog.Syncer do
     end
   end
 
-  defp sync(_fh, _answers, held, held_before), do: held ++ held_before
+  defp sync(_ref, _fh, _answers, held, held_before), do: held ++ held_before
 
   defp drain_syncs(batches) do
     receive do

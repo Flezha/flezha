@@ -298,6 +298,9 @@ setting has one layer: there is no per-class map over a class's own value.
 | `:relay_history[:max_pending]` | int | `10000` |
 | `:relay_history[:max_total_bytes]` | int | `1073741824` |
 | `:relay_history[:retention_seconds]` | seconds | `2592000` |
+| `:replica_lag_alarm_ms` | ms | `10000` |
+| `:replica_release_grace_ms` | ms | `60000` |
+| `:replica_sweep_ms` | ms | `5000` |
 | `:restore_await_timeout_ms` | ms | `15000` |
 | `:run_token` | string | unset |
 | `:runner_removal_grace_ms` | ms | `30000` |
@@ -313,6 +316,7 @@ setting has one layer: there is no per-class map over a class's own value.
 | `:socket_files_path` | path | derived per run |
 | `:source_credit_window_bytes` | int | derived |
 | `:split_behaviour` | one of `divergence`, `static`, `dynamic` | `divergence` |
+| `:state_replicas` | one of `0`, `1` | `0` |
 | `:state_resync_fun` | term | unset |
 | `:state_root` | path | `storage/app/state` |
 | `:static_nodes` | list of atom | `""` |
