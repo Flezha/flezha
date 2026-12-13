@@ -329,6 +329,16 @@ defmodule Flezha.Runner.StreamChannel do
     {:reply, :held, Gate.record_waiter(state, :send_gate, pid)}
   end
 
+  # A relay's stream barrier (`StreamPool.flush_relay/4`): `pid` is told when
+  # the runner's echo of the relay's `barrier` marker arrives on this stream.
+  @impl true
+  def handle_call({:await_barrier, relay_id, pid}, _from, state),
+    do: {:reply, :ok, Gate.record_waiter(state, {:barrier, relay_id}, pid)}
+
+  @impl true
+  def handle_call({:forget_barrier, relay_id, pid}, _from, state),
+    do: {:reply, :ok, Gate.forget_waiter(state, {:barrier, relay_id}, pid)}
+
   # A rebind replaces the runner's whole pair set, so every channel lets its
   # stream go first and each fresh stream finds a free channel. A close this
   # channel asks for is not reported back to it, so nothing here reads as a
@@ -447,12 +457,22 @@ defmodule Flezha.Runner.StreamChannel do
   # stall classifier compares it across ticks to catch an alive-but-wedged
   # dispatch pool (a state every heartbeat-level signal is blind to). The
   # landing stamp is written last, after the report it dates.
+  #
+  # One that names a relay under `flz.control: barrier` is that relay's barrier
+  # echo instead (`StreamPool.flush_relay/4`), not a self-report.
   def handle_info({:flz_data, _stream_id, "data_heartbeat", _message, metadata}, state) do
-    ref = state[:liveness_ref]
-    LivenessCounters.bump_channel(ref, :hb_count)
-    for {key, slot} <- @heartbeat_slots, do: set_reported(ref, metadata, key, slot)
-    LivenessCounters.set_channel(ref, :last_heartbeat_ms, System.monotonic_time(:millisecond))
-    {:noreply, mark_seen(state)}
+    case metadata do
+      %{"flz.control" => "barrier", "flz.relay" => relay_id} ->
+        echoed = Gate.wake_waiters(state, {:barrier, relay_id}, {:stream_barrier, relay_id})
+        {:noreply, mark_seen(echoed)}
+
+      _self_report ->
+        ref = state[:liveness_ref]
+        LivenessCounters.bump_channel(ref, :hb_count)
+        for {key, slot} <- @heartbeat_slots, do: set_reported(ref, metadata, key, slot)
+        LivenessCounters.set_channel(ref, :last_heartbeat_ms, System.monotonic_time(:millisecond))
+        {:noreply, mark_seen(state)}
+    end
   end
 
   # A part (runner → controller): a preview for the relay's listeners. It

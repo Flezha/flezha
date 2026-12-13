@@ -127,7 +127,7 @@ defmodule FlezhaTest.Runner.ControlChannelRelayCompletedTest do
     # The barrier, held open: nothing may be deregistered while an output the
     # transport has already delivered could still be queued at a channel.
     StreamPool
-    |> stub(:flush_channels, fn runner_id ->
+    |> stub(:flush_relay, fn runner_id, _relay_id, _send_marker ->
       send(test_pid, {:flushing, runner_id, self()})
 
       receive do

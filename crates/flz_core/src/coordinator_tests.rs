@@ -778,3 +778,37 @@ fn a_stop_whose_cell_never_finishes_ends_at_its_limit_and_holds_no_other_relay()
         "the relay was dropped"
     );
 }
+
+/// fails when: a `barrier` marker is not answered on the stream it came in on,
+/// behind what the relay wrote there, so the controller cannot tell when a
+/// completed relay's last output has arrived and stops the relay under it.
+#[test]
+fn a_barrier_marker_is_echoed_on_the_stream_it_came_in_on() {
+    let _env = crate::runner::env_test_guard();
+    let _sink = crate::state_sink::test_guard();
+    let id = format!("barrier_echo_{}", std::process::id());
+    let (_controller, handle) = draining_runner(&[&id]);
+    let (stream, wire) = crate::test_support::stream_pair();
+    wire.set_read_timeout(Some(DEADLINE))
+        .expect("a read timeout");
+
+    let output = HashMap::from([("channel".to_string(), "out".to_string())]);
+    crate::routing::send_plugin_frame(&stream, &id, b"last", &output).expect("written");
+    let barrier = HashMap::from([("flz.control".to_string(), "barrier".to_string())]);
+    handle.dispatch(&id, Vec::new(), &barrier, stream);
+
+    let (first, body, _) = payloader::extract_payload(&wire).expect("the output was written");
+    assert_eq!(
+        (first.as_str(), body.as_slice()),
+        (id.as_str(), &b"last"[..])
+    );
+    let (echo, body, metadata) = payloader::extract_payload(&wire).expect("the echo was written");
+    assert_eq!(echo, liveness::DATA_HEARTBEAT_PAYLOAD_ID);
+    assert!(body.is_empty());
+    assert_eq!(
+        metadata.get("flz.control").map(String::as_str),
+        Some("barrier")
+    );
+    assert_eq!(metadata.get("flz.relay"), Some(&id));
+    crate::state_sink::reset_for_test();
+}

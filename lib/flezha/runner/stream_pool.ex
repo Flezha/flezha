@@ -125,8 +125,8 @@ defmodule Flezha.Runner.StreamPool do
 
   @doc """
   Flush `runner_id`'s channels: answer only once every frame already in each
-  channel's mailbox has been routed and cast onward. What a completed
-  steps relay's teardown drives before its Overwatch is stopped.
+  channel's mailbox has been routed and cast onward. What a relay's teardown
+  drives before its Overwatch is stopped.
 
   The barrier is the CALL, not what it asks — a `GenServer.call` is a message
   in the channel's FIFO mailbox, so any call it answers proves the frames
@@ -142,6 +142,44 @@ defmodule Flezha.Runner.StreamPool do
   @spec flush_channels(binary(), non_neg_integer()) :: :ok
   def flush_channels(runner_id, budget_ms \\ Durations.get(:stream_pool_flush_budget_ms)),
     do: call_channels(runner_id, :stream_ref_status, budget_ms)
+
+  @doc """
+  `flush_channels/2` for `relay_id`, and through the wire: `send_marker` puts
+  a `barrier` marker on the stream the relay's inputs take, and this answers
+  once the runner's echo has come back on the stream its outputs take. The
+  echo leaves behind every output the runner wrote before it, so its arrival
+  proves they arrived, which a mailbox barrier cannot: a frame still on the
+  wire or in the driver is in no mailbox yet. No echo within the budget (no
+  stream, a runner that does not know the marker) leaves the mailbox barrier.
+  """
+  @spec flush_relay(binary(), binary(), (-> term()), non_neg_integer()) :: :ok
+  def flush_relay(
+        runner_id,
+        relay_id,
+        send_marker,
+        budget_ms \\ Durations.get(:stream_pool_flush_budget_ms)
+      ) do
+    deadline = System.monotonic_time(:millisecond) + budget_ms
+
+    secondaries =
+      for name <- stream_ids(runner_id, :secondary),
+          pid = GenServer.whereis(name),
+          is_pid(pid),
+          do: pid
+
+    waiting = call_each(secondaries, {:await_barrier, relay_id, self()}, budget_ms)
+
+    if Enum.member?(waiting, {:ok, :ok}) and send_marker.() == :ok do
+      receive do
+        {:stream_barrier, ^relay_id} -> :ok
+      after
+        max(deadline - System.monotonic_time(:millisecond), 0) -> :ok
+      end
+    end
+
+    _ = call_each(secondaries, {:forget_barrier, relay_id, self()})
+    :ok
+  end
 
   @doc """
   Walk `candidate_names` and bind `stream_ref` to the first channel currently

@@ -137,13 +137,24 @@ defmodule Flezha.Runner.StreamChannel.Gate do
     end
   end
 
-  # One waiter set per event, so the bind hold and the send-gate hold are one
-  # mechanism rather than two that can drift.
+  # One waiter set per event, so the bind hold, the send-gate hold and a
+  # relay's stream barrier are one mechanism rather than several that can drift.
   def record_waiter(state, event, pid),
-    do: %{state | waiters: Map.update!(state.waiters, event, &MapSet.put(&1, pid))}
+    do: %{
+      state
+      | waiters: Map.update(state.waiters, event, MapSet.new([pid]), &MapSet.put(&1, pid))
+    }
+
+  def forget_waiter(state, event, pid) do
+    case Map.fetch(state.waiters, event) do
+      {:ok, set} -> %{state | waiters: Map.put(state.waiters, event, MapSet.delete(set, pid))}
+      :error -> state
+    end
+  end
 
   def wake_waiters(state, event, message) do
-    Enum.each(state.waiters[event], &send(&1, message))
-    %{state | waiters: Map.put(state.waiters, event, MapSet.new())}
+    {woken, waiters} = Map.pop(state.waiters, event, MapSet.new())
+    Enum.each(woken, &send(&1, message))
+    %{state | waiters: waiters}
   end
 end

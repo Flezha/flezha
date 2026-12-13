@@ -28,6 +28,7 @@ defmodule Flezha.Runner.ControlChannel.Requests do
   alias Flezha.Runner.FleetManager
   alias Flezha.Runner.FleetManager.Factories
   alias Flezha.Runner.FleetManager.Session
+  alias Flezha.Runner.StreamChannel
   alias Flezha.Runner.StreamChannel.Records
   alias Flezha.Runner.StreamPool
   alias Flezha.State.Wire
@@ -165,9 +166,9 @@ defmodule Flezha.Runner.ControlChannel.Requests do
   # travel the data stream while the completion travels this one. Two debts,
   # settled differently:
   #
-  #   * the data stream is FLUSHED, once, by a barrier across the runner's
-  #     stream channels. Nothing is counted — counting what the runner wrote
-  #     against what the controller ran is decidable only while nothing is
+  #   * the data stream is FLUSHED, once, by a barrier through the wire
+  #     (`StreamPool.flush_relay/4`). Nothing is counted — counting what the
+  #     runner wrote against what the controller ran is decidable only while nothing is
   #     ever lost, and a frame routed to an Overwatch that has since been
   #     replaced is exactly that loss.
   #   * the Cells' outboxes are WAITED for: each writer's committed entries
@@ -178,7 +179,10 @@ defmodule Flezha.Runner.ControlChannel.Requests do
   #     nothing.
 
   defp drain_owed_outputs(runner_id, relay_id) do
-    StreamPool.flush_channels(runner_id)
+    StreamPool.flush_relay(runner_id, relay_id, fn ->
+      StreamChannel.control(StreamPool.channel_for(runner_id, relay_id), relay_id, "barrier")
+    end)
+
     deadline = System.monotonic_time(:millisecond) + Durations.get(:drain_owed_ms)
 
     settled = fn ->

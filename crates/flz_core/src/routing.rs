@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use flz_transport::service::payloader;
-use flz_transport::transport::FlezhaStream;
+use flz_transport::transport::{liveness, FlezhaStream};
 
 use crate::admission::{admit_from_cell, admit_from_reader, nonparking_enabled};
 use crate::cell::{make_cell_payload, CellItem, CellSlot};
@@ -439,7 +439,7 @@ fn route_stream_frame(
     stream: Arc<FlezhaStream>,
 ) {
     if let Some(marker) = metadata.get("flz.control") {
-        return control_marker(instance, marker);
+        return control_marker(instance, marker, &stream);
     }
 
     let (consumed_offset, call, replay) = frame_facts(metadata);
@@ -473,10 +473,28 @@ fn route_stream_frame(
 /// An in-band marker the controller sends behind the frames it covers: the
 /// end of a replayed slice, or the stop of the relay, which a draining stop
 /// waits to have read.
-fn control_marker(instance: &Arc<RelayInstance>, marker: &str) {
+fn control_marker(instance: &Arc<RelayInstance>, marker: &str, stream: &Arc<FlezhaStream>) {
     match marker {
         "replay_end" => crate::host::deferred_end_replay_slice(instance),
         "stop" => instance.stop_marker.store(true, Ordering::Release),
+        // Echoed on the stream this relay's outputs leave on: behind every
+        // output written before it, so its arrival proves they arrived. It
+        // rides the heartbeat's payload id, which no output frame takes.
+        "barrier" => {
+            let echo = HashMap::from([
+                ("flz.control".to_string(), "barrier".to_string()),
+                ("flz.relay".to_string(), instance.instance_id.to_string()),
+            ]);
+            if let Err(error) =
+                send_plugin_frame(stream, liveness::DATA_HEARTBEAT_PAYLOAD_ID, &[], &echo)
+            {
+                flz_transport::notice!(
+                    Warn,
+                    "relay {}: barrier echo not sent: {error}",
+                    instance.instance_id
+                );
+            }
+        }
         other => flz_transport::notice!(
             Warn,
             "relay {}: unknown control marker {other:?} dropped",

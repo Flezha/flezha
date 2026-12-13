@@ -119,6 +119,54 @@ defmodule FlezhaTest.Runner.StreamPoolTest do
     end
   end
 
+  describe "flush_relay/3" do
+    setup do
+      runner_id = "barrier_runner_#{System.unique_integer([:positive])}"
+      [name | _] = StreamPool.stream_ids(runner_id, :secondary)
+      channel = start_channel({runner_id, name, :secondary})
+      :ok = StreamPool.put_route(runner_id, "done_op", self())
+      %{runner_id: runner_id, channel: channel}
+    end
+
+    # fails when: the relay's last output, still on the wire as its completion
+    # arrives, lands after the barrier answers and the teardown drops it.
+    test "answers once the runner's echo arrived, behind the output written before it", ctx do
+      # The runner's side: the output left before the marker came in, and
+      # both still take a while on the wire.
+      send_marker = fn ->
+        spawn(fn ->
+          Process.sleep(200)
+          send(ctx.channel, {:flz_data, :stream, "done_op", "bye", %{}})
+          echo = %{"flz.control" => "barrier", "flz.relay" => "done_op"}
+          send(ctx.channel, {:flz_data, :stream, "data_heartbeat", "", echo})
+        end)
+
+        :ok
+      end
+
+      assert StreamPool.flush_relay(ctx.runner_id, "done_op", send_marker, 5_000) == :ok
+      assert_received {:"$gen_cast", {:io_out, "bye", %{}}}
+      assert :sys.get_state(ctx.channel).waiters[{:barrier, "done_op"}] in [nil, MapSet.new()]
+    end
+
+    test "without an echo it answers at the budget, and with no stream at once", ctx do
+      silent = fn -> :ok end
+
+      {micros, :ok} =
+        :timer.tc(fn -> StreamPool.flush_relay(ctx.runner_id, "done_op", silent, 150) end)
+
+      assert micros >= 150_000
+      assert :sys.get_state(ctx.channel).waiters[{:barrier, "done_op"}] == MapSet.new()
+
+      unbound = fn -> {:error, :no_stream} end
+
+      {micros, :ok} =
+        :timer.tc(fn -> StreamPool.flush_relay(ctx.runner_id, "done_op", unbound, 5_000) end)
+
+      assert micros < 1_000_000
+    end
+  end
+
   defp start_channel({runner_id, name, type}) do
     args = {"_system", runner_id, name, type}
     start_supervised!(Supervisor.child_spec({StreamChannel, args}, id: name))
