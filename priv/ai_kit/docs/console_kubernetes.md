@@ -354,7 +354,7 @@ $ kubectl -n flezha logs deploy/console | grep -E 'NodeConnector|Endpoint'
 ```
 
 ```output
-[info] Running FlezhaConsoleWeb.Endpoint with Bandit 1.10.3 at :::4000 (http)
+[info] Running FlezhaConsoleWeb.Endpoint with Bandit 1.14.1 at :::4000 (http)
 [info] [NodeConnector] Reached the controller flezha-controllers.flezha.svc.cluster.local at https://10.42.0.4:8765
 ```
 
@@ -372,7 +372,8 @@ Secret. The Cluster screen lists the controller node the console reached.
 
 ```sh
 $ kubectl -n flezha exec deploy/console -- \
-  bin/flezha_console rpc 'FlezhaConsole.Release.ensure_admin("ops@example.com", "a long passphrase")'
+  env FLEZHA_CONSOLE_ADMIN_EMAIL=ops@example.com FLEZHA_CONSOLE_ADMIN_PASSWORD='a long passphrase' \
+  bin/flezha_console eval FlezhaConsole.Release.ensure_admin
 ```
 
 ## Remove it
