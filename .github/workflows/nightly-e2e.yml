@@ -12,6 +12,9 @@ name: Nightly E2E
 # runnable on demand (`workflow_dispatch`) before a release, against any SDK
 # runtime that carries a conformance manifest.
 #
+# The schedule tests `dev`, where work lands; a dispatch tests the ref it was
+# dispatched on.
+#
 # The rows are quiet, as everywhere: a test that kills a runner or tears a
 # channel down on purpose captures the error it causes and asserts it, so an
 # uncaptured error-level line is still a finding here.
@@ -59,6 +62,7 @@ jobs:
       # The test apps are links into the SDK submodules.
       - uses: actions/checkout@v5
         with:
+          ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
           submodules: true
 
       - id: pick
@@ -112,11 +116,14 @@ jobs:
       # end runs against.
       - uses: actions/checkout@v5
         with:
+          ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
           submodules: true
 
       - name: Set up Java
         if: matrix.runtime == 'java'
         uses: ./.github/actions/setup-java
+        with:
+          cache: maven
 
       # Every runtime: the testnet bundle the system cases connect to is built
       # with Node.

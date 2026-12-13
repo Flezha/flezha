@@ -26,7 +26,21 @@ runs:
         version="${INPUT_VERSION:-$("${GITHUB_WORKSPACE}/scripts/manifest_pin.sh" "${GITHUB_WORKSPACE}/.github/toolchains.json" protoc)}"
         printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
 
-    - uses: arduino/setup-protoc@v3
+    # The download is a GitHub release asset, which now and then answers 504;
+    # one retry after a pause rides that out.
+    - id: first
+      continue-on-error: true
+      uses: arduino/setup-protoc@v3
+      with:
+        version: ${{ steps.resolve.outputs.version }}
+        repo-token: ${{ github.token }}
+
+    - if: steps.first.outcome == 'failure'
+      shell: bash
+      run: sleep 30
+
+    - if: steps.first.outcome == 'failure'
+      uses: arduino/setup-protoc@v3
       with:
         version: ${{ steps.resolve.outputs.version }}
         repo-token: ${{ github.token }}
