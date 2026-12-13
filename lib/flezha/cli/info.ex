@@ -189,6 +189,10 @@ defmodule Flezha.Service.Cli.Info do
   defp channel_label(channel), do: channel.name <> plugin_end(channel) <> overflow(channel)
 
   defp plugin_end(%{plugin_end: "output"}), do: " → output"
+
+  defp plugin_end(%{plugin_end: "call", call_target: "routed", call_only: only}),
+    do: " → call routed: #{Enum.join(only, ", ")}"
+
   defp plugin_end(%{plugin_end: "call", call_target: target}), do: " → call #{target}"
   defp plugin_end(_none), do: ""
 

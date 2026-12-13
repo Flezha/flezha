@@ -86,6 +86,11 @@ pub enum TopologyIssue {
     CallDeadlineZero {
         channel: String,
     },
+    /// A routed call end listing no factory, or more than it may.
+    RoutedCallWithoutFactories {
+        channel: String,
+        count: usize,
+    },
     /// A call end whose Response channel feeds no tasklet.
     CallResponseUnread {
         channel: String,
@@ -241,18 +246,15 @@ impl TopologyIssue {
             Self::CallOutsidePerInputLoop { .. } => Code::CallOutsidePerInputLoop,
             Self::CallWithoutKey { .. } => Code::CallWithoutKey,
             Self::CallDeadlineZero { .. } => Code::CallDeadlineZero,
+            Self::RoutedCallWithoutFactories { .. } => Code::RoutedCallWithoutFactories,
             Self::CallResponseUnread { .. } => Code::CallResponseUnread,
             Self::ChannelNamedTwice { .. } => Code::ChannelNamedTwice,
             Self::DuplicateOutputName { .. } => Code::DuplicateOutputName,
             Self::KeyedChannelWithoutPluginWire { .. } => Code::KeyedChannelWithoutPluginWire,
             Self::UnservableClock { .. } => Code::UnservableClock,
-            Self::UnkeyedChannelUnderEffectivelyOnce { .. } => {
-                Code::UnkeyedChannelUnderEffectivelyOnce
-            }
+            Self::UnkeyedChannelUnderEffectivelyOnce { .. }
+            | Self::DroppingPolicyUnderEffectivelyOnce { .. } => self.effectively_once_kind(),
             Self::RetryMaxZero { .. } => Code::RetryMaxZero,
-            Self::DroppingPolicyUnderEffectivelyOnce { .. } => {
-                Code::DroppingPolicyUnderEffectivelyOnce
-            }
             Self::CorrectionWithoutEventTime { .. } => Code::CorrectionWithoutEventTime,
             Self::CorrectionWindowZero => Code::CorrectionWindowZero,
             Self::CheckpointEveryZero => Code::CheckpointEveryZero,
@@ -320,7 +322,18 @@ impl TopologyIssue {
             | Self::ChannelEndsTwice { channel }
             | Self::CallOutsidePerInputLoop { channel }
             | Self::CallWithoutKey { channel }
-            | Self::CallDeadlineZero { channel } => vec![("channel", channel.clone().into())],
+            | Self::CallDeadlineZero { channel }
+            | Self::KeyedChannelWithoutPluginWire { channel }
+            | Self::UnkeyedChannelUnderEffectivelyOnce { channel }
+            | Self::EntryChannelWithoutConsumer { channel }
+            | Self::InterTaskChannelWithoutProducer { channel }
+            | Self::PluginChannelWithConsumers { channel } => {
+                vec![("channel", channel.clone().into())]
+            }
+            Self::RoutedCallWithoutFactories { channel, count } => vec![
+                ("channel", channel.clone().into()),
+                ("count", (*count).into()),
+            ],
             Self::CallResponseUnread { channel, response } => vec![
                 ("channel", channel.clone().into()),
                 ("response", response.clone().into()),
@@ -335,9 +348,6 @@ impl TopologyIssue {
                 ("output", output.clone().into()),
             ],
             Self::DuplicateOutputName { channel } => vec![("channel", channel.clone().into())],
-            Self::KeyedChannelWithoutPluginWire { channel } => {
-                vec![("channel", channel.clone().into())]
-            }
             Self::UnservableClock {
                 tasklet,
                 clock_type,
@@ -345,9 +355,6 @@ impl TopologyIssue {
                 ("tasklet", tasklet.clone().into()),
                 ("clock_type", clock_type.clone().into()),
             ],
-            Self::UnkeyedChannelUnderEffectivelyOnce { channel } => {
-                vec![("channel", channel.clone().into())]
-            }
             Self::RetryMaxZero { channel } => vec![("channel", channel.clone().into())],
             Self::DroppingPolicyUnderEffectivelyOnce { channel, policy } => vec![
                 ("channel", channel.clone().into()),
@@ -396,15 +403,6 @@ impl TopologyIssue {
                 ("tasklets", (*tasklets).into()),
             ],
             Self::EntryChannelWithProducer { channel } => vec![("channel", channel.clone().into())],
-            Self::EntryChannelWithoutConsumer { channel } => {
-                vec![("channel", channel.clone().into())]
-            }
-            Self::InterTaskChannelWithoutProducer { channel } => {
-                vec![("channel", channel.clone().into())]
-            }
-            Self::PluginChannelWithConsumers { channel } => {
-                vec![("channel", channel.clone().into())]
-            }
             Self::SchemaFloorAboveVersion { .. } | Self::SchemaFloorWithoutMigration { .. } => {
                 self.floor_details()
             }
@@ -472,6 +470,16 @@ impl TopologyIssue {
                 ]
             }
             _ => Vec::new(),
+        }
+    }
+
+    /// The code of a rule effectively-once delivery sets on a channel.
+    fn effectively_once_kind(&self) -> Code {
+        match self {
+            Self::UnkeyedChannelUnderEffectivelyOnce { .. } => {
+                Code::UnkeyedChannelUnderEffectivelyOnce
+            }
+            _ => Code::DroppingPolicyUnderEffectivelyOnce,
         }
     }
 }

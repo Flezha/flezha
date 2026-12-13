@@ -31,7 +31,7 @@ defmodule Flezha.Relay.Lifecycle do
   alias Flezha.Relay.Suspend
   alias Flezha.Runner.ControlUnit
   alias Flezha.Runner.FleetManager
-  alias Flezha.Runner.FleetManager.Marks
+  alias Flezha.Runner.FleetManager.{Factories, Marks}
   alias Flezha.Runner.StreamChannel
   alias Flezha.Runner.StreamPool
   alias Flezha.Service.HubManager
@@ -305,6 +305,9 @@ defmodule Flezha.Relay.Lifecycle do
     end
   end
 
+  defp routed_ends(state, id),
+    do: Factories.bind_callable(state, id, RelayManager.factory_graph(state.namespace, id))
+
   # The run, loop shape and failure mode are read as placement read them, so
   # the bind runs what was placed.
   defp declarations(add_relay_raw, namespace, factory_id) do
@@ -477,6 +480,7 @@ defmodule Flezha.Relay.Lifecycle do
       end
 
     state = bind_to_runner(state, relay.id, runner_id, owner)
+    state = %{state | routed: routed_ends(state, relay.factory_id)}
 
     case attempt_ping_and_start(relay, runner_id) do
       {:ok, raw_data} -> {:ok, raw_data, state}

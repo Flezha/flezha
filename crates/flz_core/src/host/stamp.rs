@@ -44,20 +44,34 @@ pub(super) fn stamp_plugin_ends(
         let schema::OutputTarget::Plugin { channel } = &output.target else {
             continue;
         };
-        output.metadata.retain(|(key, _)| !core_key(key));
         let Some(descriptor) = slot
             .topology
             .lookup_channel_id(channel)
             .and_then(|id| slot.topology.channel(id))
         else {
+            output.metadata.retain(|(key, _)| !core_key(key));
             continue;
         };
-        if descriptor.call.is_some() {
+        let read;
+        let mut route = None;
+        if let Some(end) = &descriptor.call {
+            read = end.route_of(&output.metadata);
+            route = read
+                .as_ref()
+                .map(|(relay, ch)| (relay.as_str(), ch.as_str()));
             output.metadata.retain(|(key, _)| key != "flz.key");
         }
+        output.metadata.retain(|(key, _)| !core_key(key));
         let key = output.key.as_deref();
         let read_once = || *now_ms.get_or_insert_with(&mut clock);
-        end_stamps(descriptor, call, key, read_once, &mut output.metadata);
+        end_stamps(
+            descriptor,
+            call,
+            key,
+            route,
+            read_once,
+            &mut output.metadata,
+        );
         if identity {
             let seq = || *seq_read.get_or_insert_with(&change_seq);
             let label = slot.dispatcher.cell_label();
@@ -69,11 +83,13 @@ pub(super) fn stamp_plugin_ends(
 
 /// The stamps one plugin output of `descriptor` leaves with: the answer
 /// token on a sink's whose input carried a call, the end's facts on a call
-/// end's, its deadline read off `now_ms` only there.
+/// end's, its deadline read off `now_ms` only there, and a routed end's
+/// target from `route`.
 pub fn end_stamps(
     descriptor: &ChannelDescriptor,
     call: Option<&Arc<str>>,
     key: Option<&str>,
+    route: Option<(&str, &str)>,
     now_ms: impl FnOnce() -> u64,
     metadata: &mut impl Extend<(String, String)>,
 ) {
@@ -81,7 +97,7 @@ pub fn end_stamps(
         metadata.extend([(REPLY_TO_KEY.to_string(), token.to_string())]);
     }
     if let Some(end) = &descriptor.call {
-        metadata.extend(end.stamps(key, now_ms()));
+        metadata.extend(end.stamps(key, route, now_ms()));
     }
 }
 

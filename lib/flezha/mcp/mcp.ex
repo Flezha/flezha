@@ -14,6 +14,7 @@ defmodule Flezha.Mcp do
 
   alias Flezha.Error
   alias Flezha.Mcp.Knowledge
+  alias Flezha.Runner.FleetManager.Callable
   alias Flezha.Service.RelayApi
 
   @modern "2026-07-28"
@@ -238,42 +239,18 @@ defmodule Flezha.Mcp do
     String.replace(Macro.underscore(module) <> "_" <> function, ~r/[^a-z0-9_]/, "")
   end
 
-  @max_tool_name 64
-
   @doc """
   The tool name of each `{factory, channel}` in order: `{:ok, name}`, or
   `{:taken, name}` when a catalogue or knowledge tool, or an earlier pair,
-  already holds it. A name is both parts in snake case joined by `_`, with
-  every character a model's tool name cannot hold made `_`; past 64 bytes it
-  is cut and ends in a hash of the whole, so it stays the same name.
+  already holds it, by `Flezha.Runner.FleetManager.Callable.tool_names/2`'s rule.
   """
   @spec relay_tool_names([{String.t(), String.t()}]) :: %{
           {String.t(), String.t()} => {:ok | :taken, String.t()}
         }
-  def relay_tool_names(pairs) do
-    held = MapSet.new(Knowledge.entries() ++ Flezha.Service.catalogue(), &tool_name(&1.name))
+  def relay_tool_names(pairs), do: Callable.tool_names(pairs, held_names())
 
-    pairs
-    |> Enum.map_reduce(held, fn {factory, channel} = pair, held ->
-      name = capped(tool_segment(factory) <> "_" <> tool_segment(channel))
-
-      if MapSet.member?(held, name),
-        do: {{pair, {:taken, name}}, held},
-        else: {{pair, {:ok, name}}, MapSet.put(held, name)}
-    end)
-    |> elem(0)
-    |> Map.new()
-  end
-
-  defp tool_segment(text),
-    do: text |> Macro.underscore() |> String.replace(~r/[^a-zA-Z0-9_-]/u, "_")
-
-  defp capped(name) when byte_size(name) <= @max_tool_name, do: name
-
-  defp capped(name) do
-    hash = :sha256 |> :crypto.hash(name) |> Base.encode16(case: :lower) |> binary_part(0, 8)
-    binary_part(name, 0, @max_tool_name - 9) <> "_" <> hash
-  end
+  defp held_names,
+    do: MapSet.new(Knowledge.entries() ++ Flezha.Service.catalogue(), &tool_name(&1.name))
 
   @doc "The MCP tool `entry` is."
   @spec tool(Flezha.Service.entry()) :: map()
@@ -426,92 +403,16 @@ defmodule Flezha.Mcp do
       else: []
   end
 
-  defp listed_relay_tools(door), do: Enum.map(relay_entries(door), &relay_tool/1)
+  defp listed_relay_tools(door), do: Enum.map(relay_entries(door), &Callable.tool/1)
 
   # Every described entry channel of the namespace's factories that holds its
-  # tool name, with its factory: one tool per factory and channel, however
-  # many relays run it.
+  # tool name, with its factory.
   defp relay_entries(door) do
     case door.(:relay_api, []) do
-      {:ok, json} ->
-        described =
-          for factory <- Jason.decode!(json),
-              entry <- factory["channels"],
-              entry["description"] != nil,
-              do: {factory, entry}
-
-        names = relay_tool_names(for {f, e} <- described, do: {f["factory"], e["channel"]})
-
-        for {factory, entry} <- described,
-            {:ok, name} <- [names[{factory["factory"], entry["channel"]}]],
-            do: {factory, Map.put(entry, "tool", name)}
-
-      {:error, _refused} ->
-        []
+      {:ok, json} -> Callable.described(Jason.decode!(json), held_names())
+      {:error, _refused} -> []
     end
   end
-
-  defp relay_tool({factory, entry}) do
-    tool = %{
-      name: entry["tool"],
-      description:
-        Enum.join(Enum.reject([factory["description"], entry["description"]], &is_nil/1), ": "),
-      inputSchema: relay_input_schema(entry),
-      annotations: %{readOnlyHint: false, destructiveHint: false, openWorldHint: false}
-    }
-
-    case entry["answer_schema"] do
-      nil -> tool
-      %{"type" => "object"} = schema -> Map.put(tool, :outputSchema, schema)
-      schema -> Map.put(tool, :outputSchema, object(%{"result" => schema}, ["result"]))
-    end
-  end
-
-  # The arguments every relay tool takes beside the channel's input.
-  @relay_arguments %{
-    "relay" => %{"type" => "string", "description" => "The relay to call."},
-    "key" => %{
-      "type" => "string",
-      "description" =>
-        "The key whose partition answers; needed when `relay` names a partition group."
-    }
-  }
-
-  # An object schema with neither a `relay` nor a `key` property takes them
-  # beside its own properties; any other input rides in one argument of its
-  # own.
-  defp relay_input_schema(entry) do
-    case value_argument(entry) do
-      :merged ->
-        schema = entry["schema"]
-        properties = Map.merge(Map.get(schema, "properties", %{}), @relay_arguments)
-
-        Map.merge(schema, %{
-          "properties" => properties,
-          "required" => ["relay" | Map.get(schema, "required", [])]
-        })
-
-      {name, schema} ->
-        object(Map.put(@relay_arguments, name, schema), ["relay", name])
-    end
-  end
-
-  defp value_argument(%{"schema" => %{"type" => "object"} = schema}) do
-    properties = Map.get(schema, "properties", %{})
-
-    if Enum.any?(Map.keys(@relay_arguments), &Map.has_key?(properties, &1)),
-      do: {"input", schema},
-      else: :merged
-  end
-
-  defp value_argument(%{"codec" => "json"} = entry), do: {"input", entry["schema"] || %{}}
-  defp value_argument(%{"codec" => "text"}), do: {"text", %{"type" => "string"}}
-
-  defp value_argument(_binary),
-    do: {"base64", %{"type" => "string", "contentEncoding" => "base64"}}
-
-  defp object(properties, required),
-    do: %{"type" => "object", "properties" => properties, "required" => required}
 
   defp relay_tool_call(id, name, arguments, door) do
     case Enum.find(relay_entries(door), fn {_factory, entry} -> entry["tool"] == name end) do
@@ -524,12 +425,12 @@ defmodule Flezha.Mcp do
     end
   end
 
-  # A relay tool's arguments read back the way `relay_input_schema/1` laid
-  # them out: the relay, the channel's value and a text key as the call's.
+  # A relay tool's arguments read back the way its input schema laid them
+  # out: the relay, the channel's value and a text key as the call's.
   defp call_channel_args(entry, arguments) do
     value =
-      case value_argument(entry) do
-        :merged -> Map.drop(arguments, Map.keys(@relay_arguments))
+      case Callable.value_argument(entry) do
+        :merged -> Map.drop(arguments, Callable.relay_arguments())
         {argument, _schema} -> Map.get(arguments, argument)
       end
 

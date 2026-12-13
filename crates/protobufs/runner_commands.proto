@@ -59,6 +59,7 @@ message CommandRequest {
         EffectResultAck effect_result_ack = 41;
         EffectResults effect_results = 42;
         TaskletActivity tasklet_activity = 43;
+        CallableChannels callable_channels = 44;
     }
 }
 
@@ -660,7 +661,7 @@ message GraphChannel {
     repeated string consumers = 4;
     // "none", "output" or "call".
     string plugin_end = 5;
-    // For a "call" end: "id:<relay>" or "factory:<id>"; empty otherwise.
+    // For a "call" end: "id:<relay>", "factory:<id>" or "routed"; empty otherwise.
     string call_target = 6;
     // "drop_nothing", "drop_newest" or "drop_oldest".
     string overflow = 7;
@@ -672,6 +673,8 @@ message GraphChannel {
     // Absent otherwise, and from a runner that announces none.
     optional uint64 call_deadline_ms = 10;
     optional bool call_create = 11;
+    // For a "routed" end: the factories its calls may reach.
+    repeated string call_only = 12;
 }
 
 message GraphTasklet {
@@ -779,6 +782,15 @@ message EffectResultAck {
     Error error = 1;
     bool first = 2;
     bytes payload = 3;
+}
+
+// Controller -> SDK: the channels the routed call ends of factory
+// `factory_id` may reach, as a JSON array of MCP-shaped tools, each with its
+// `factory`, `channel` and `argument`. Each frame replaces the last; the core
+// answers `Relay.callable` from it without asking the Controller.
+message CallableChannels {
+    string factory_id = 1;
+    string entries_json = 2;
 }
 
 // Controller -> SDK, after a bind: the effect results the instance keeps for

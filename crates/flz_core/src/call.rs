@@ -3,8 +3,38 @@
 //! bytes. A typed SDK decodes the request and the answer from here with its
 //! own codecs.
 
+use std::sync::{Arc, LazyLock};
+
+use dashmap::DashMap;
 use flz_transport::errors::FlezhaError;
 use serde_json::value::RawValue;
+
+/// The admin verb the core answers itself, from [`keep_callable`]'s copy.
+pub const CALLABLE_VERB: &str = "Relay.callable";
+
+/// Per caller factory, the channels its routed ends may reach, as the
+/// controller last sent them: a JSON array of MCP-shaped tools.
+static CALLABLE: LazyLock<DashMap<String, Arc<str>>> = LazyLock::new(DashMap::new);
+
+/// Keep `entries_json` as `factory`'s callable list, replacing the last.
+pub fn keep_callable(factory: &str, entries_json: &str) {
+    CALLABLE.insert(factory.to_string(), Arc::from(entries_json));
+}
+
+/// The callable list of `factory`'s relays, `[]` when it has none.
+pub fn callable_of(factory: &str) -> Arc<str> {
+    let entries = CALLABLE.get(factory);
+    entries.map_or_else(|| Arc::from("[]"), |entries| Arc::clone(&entries))
+}
+
+/// The body of [`CALLABLE_VERB`]: `args` is `[factory]`.
+pub(crate) fn callable_verb(args: &str) -> String {
+    let factory: Option<(String,)> = serde_json::from_str(args).ok();
+    factory.map_or_else(
+        || "[]".to_string(),
+        |(factory,)| callable_of(&factory).to_string(),
+    )
+}
 
 /// One call's outcome with its request and answer still bytes.
 #[derive(Debug, Clone, PartialEq)]
@@ -142,6 +172,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The copy is per caller factory, replaced whole by each push, and
+    /// the verb answers it or `[]`.
+    #[test]
+    fn the_callable_copy_is_replaced_per_factory_and_read_by_the_verb() {
+        let factory = format!("caller_{}", std::process::id());
+        assert_eq!(&*callable_of(&factory), "[]");
+        keep_callable(&factory, r#"[{"name":"pricing_quote"}]"#);
+        keep_callable(&factory, r#"[{"name":"pricing_quote_fx"}]"#);
+        keep_callable("another_caller", r#"[{"name":"orders_take"}]"#);
+        let args = serde_json::to_string(&[&factory]).expect("JSON");
+        assert_eq!(callable_verb(&args), r#"[{"name":"pricing_quote_fx"}]"#);
+        assert_eq!(callable_verb("not json"), "[]");
     }
 
     #[test]

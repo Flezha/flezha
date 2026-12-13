@@ -672,6 +672,7 @@ defmodule Flezha.Runner.FleetManager do
       |> Factories.remove_ce_factories(namespace, runner_id)
       |> Factories.store_factories(namespace, runner_id, factories)
       |> Factories.prune_empty_factories(namespace)
+      |> then(&Factories.announce_callable(state, &1, namespace))
 
     Factories.warn_dropped_factories(state, namespace, runner_id, dropped)
 

@@ -748,7 +748,7 @@ mod journal_codec_tests {
         assert_eq!(&*end.response, "ask.response");
         assert!(built[0].call.is_none() && built[2].call.is_none());
         assert_eq!(
-            end.stamps(Some("anna-42"), 1_000),
+            end.stamps(Some("anna-42"), None, 1_000),
             vec![
                 ("flz.call".to_string(), "factory:agent".to_string()),
                 ("flz.call_response".to_string(), "ask.response".to_string()),
@@ -758,6 +758,85 @@ mod journal_codec_tests {
                 ("flz.key".to_string(), "anna-42".to_string()),
             ]
         );
+    }
+
+    /// A class whose channel `ask` ends in a call with `call` as its extra
+    /// fields.
+    fn calling_class(call: &str) -> String {
+        format!(
+            r#"{{"factory_id":"routed_link","sdk_lang":1,"sdk_version":"0.1.0",
+                 "channels":[{{"name":"in","kind":"entry","chains":[[{{"link":"into","tasklet":0}}]]}},
+                             {{"name":"ask","kind":"inter_task","producer":0,
+                              "chains":[[{{"link":"call","deadline_ms":1000,{call},
+                                          "response":"ask.response"}}]]}},
+                             {{"name":"ask.response","kind":"entry",
+                              "chains":[[{{"link":"into","tasklet":0}}]]}}],
+                 "tasklets":[{{"name":"p0"}}]}}"#
+        )
+    }
+
+    /// A routed end takes its target and entry channel from each request's
+    /// route; the same route given to a fixed end changes nothing.
+    #[test]
+    fn a_routed_end_stamps_its_requests_route_and_a_fixed_end_ignores_one() {
+        let derived = check_class_json(
+            calling_class(r#""only":["pricing","orders"],"create":false"#).as_bytes(),
+        )
+        .expect("the class is well formed");
+        let built = build_channels(&derived.decl, &derived.channels, &Run::default()).0;
+        let end = built[1].call.as_ref().expect("the call end");
+        assert!(end.routed());
+        assert_eq!(end.only, ["pricing", "orders"]);
+        let metadata = [
+            ("flz.call", "pricing-eu"),
+            ("flz.call_channel", "quote"),
+            ("trace", "t1"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        let route = end
+            .route_of(&metadata)
+            .expect("a routed end reads its route");
+        assert_eq!(route, ("pricing-eu".to_string(), "quote".to_string()));
+        let stamps = end.stamps(Some("eu"), Some((&route.0, &route.1)), 0);
+        assert_eq!(
+            stamps[0],
+            ("flz.call".to_string(), "routed:pricing-eu".to_string())
+        );
+        assert!(stamps.contains(&("flz.call_channel".to_string(), "quote".to_string())));
+        assert!(stamps.contains(&("flz.key".to_string(), "eu".to_string())));
+
+        let fixed = check_class_json(calling_class(r#""target":"pricing-eu""#).as_bytes())
+            .expect("the class is well formed");
+        let built = build_channels(&fixed.decl, &fixed.channels, &Run::default()).0;
+        let end = built[1].call.as_ref().expect("the call end");
+        assert!(!end.routed() && end.only.is_empty());
+        assert_eq!(end.route_of(&metadata), None);
+        assert_eq!(
+            end.stamps(None, Some(("orders-1", "x")), 0),
+            end.stamps(None, None, 0),
+            "a fixed end's stamps are its own"
+        );
+    }
+
+    /// A routed end names between 1 and 32 factories, and names no target
+    /// beside them.
+    #[test]
+    fn a_routed_end_without_factories_or_with_too_many_is_refused() {
+        let many: Vec<String> = (0..33).map(|i| format!(r#""f{i}""#)).collect();
+        for (only, count) in [(String::new(), 0), (many.join(","), 33)] {
+            let err = super::decl(&calling_class(&format!(r#""only":[{only}]"#)))
+                .expect_err("the list is out of bounds");
+            let details = super::issue(&err, "topology.routed_call_without_factories");
+            assert_eq!(
+                (&details["channel"], &details["count"]),
+                (&"ask".into(), &count.into())
+            );
+        }
+        let max: Vec<String> = (0..32).map(|i| format!(r#""f{i}""#)).collect();
+        super::decl(&calling_class(&format!(r#""only":[{}]"#, max.join(","))))
+            .expect("32 factories are allowed");
+        super::decl(&calling_class(r#""target":"a","only":["pricing"]"#))
+            .expect_err("a target and a list are two targets");
     }
 
     #[test]

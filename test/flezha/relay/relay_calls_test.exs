@@ -165,6 +165,31 @@ defmodule FlezhaTest.Relay.RelayCallsTest do
     end
   end
 
+  describe "a routed caller" do
+    test "a request carries the list its channel was bound with, whatever its metadata says", %{
+      inst: inst
+    } do
+      state = Host.state(inst, durable_steps: true, channel: :fake_channel)
+      host = start_supervised!({Host, %{state | routed: %{"ask" => ["pricing"]}}})
+
+      routed = %{
+        "flz.call" => "routed:pricing-eu",
+        "flz.call_channel" => "quote",
+        "only" => "orders"
+      }
+
+      dispatch(host, "q", Map.merge(request_metadata(now() + 30_000), routed))
+
+      assert_receive {:delivery_request, "default", ^inst, request}
+      assert %{target: "routed:pricing-eu", channel: "quote", only: ["pricing"]} = request
+
+      # A channel the bound graph lists no routed end for reaches nothing.
+      other = %{"channel" => "other", "flz.seq" => "5.0", "flz.ack" => "other"}
+      dispatch(host, "q", Map.merge(request_metadata(now() + 30_000), Map.merge(routed, other)))
+      assert_receive {:delivery_request, "default", ^inst, %{only: []}}
+    end
+  end
+
   describe "the callee" do
     defp relay_call(overrides \\ %{}) do
       Map.merge(
@@ -239,6 +264,22 @@ defmodule FlezhaTest.Relay.RelayCallsTest do
 
       assert details["factory"] == "agent" and details["actual"] == "chat"
       refute_received {:channel_got, _, _}
+    end
+
+    test "a routed call takes an instance of a listed factory and refuses any other", %{
+      inst: inst
+    } do
+      host = start_supervised!({Host, Host.state(inst, channel: :fake_channel)})
+
+      assert {:error, %Error{code: "relay.not_allowed", details: details}} =
+               GenServer.call(host, {:call, "t1", %{}, relay_call(%{only: ["pricing"]})})
+
+      assert details["target"] == inst and details["only"] == "pricing"
+      refute_received {:channel_got, _, _}
+
+      only = relay_call(%{call: "c2", only: ["pricing", "chat"]})
+      assert :ok = GenServer.call(host, {:call, "t2", %{}, only})
+      assert_receive {:channel_got, ^inst, {"t2", _}}
     end
 
     # A start over an instance whose input log already holds entries leaves its

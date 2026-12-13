@@ -33,6 +33,9 @@
 
 ### Added
 
+- Routed calls: a `call(...)` end that lists the factories it may reach and sends each request
+  to the relay and channel the request names, in all eight SDKs. `ctx.callable()` gives an agent
+  the listed channels as tools, and `Routed.fromTool` turns a model's tool call into a request.
 - `FLEZHA_TRANSPORT_AUTH=off` on a runner switches its check of the controller off, as it
   does on the controller; the runner warns once per start.
 - `deploy/dist-tls/make-certs.sh client` makes a runner's client certificate, naming its

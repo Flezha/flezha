@@ -820,10 +820,12 @@ defmodule FlezhaTest.Relay.BindReforwardTest do
   end
 
   # A cast ingest through the journal. The log answers after a real fsync,
-  # which a loaded disk does not finish within any fixed window.
+  # which a loaded disk does not finish within any fixed window; only its reply
+  # is taken, so a bind notice already queued stays for the test to read.
   defp ingest_cast(state, message) do
     assert {:pending, state} = Ingest.confirming_ingest(state, message, %{}, :cast)
-    assert {:ok, state} = Ingest.journal_reply(state, receive(do: (reply -> reply)))
+    reply = receive(do: ({[:alias | _], _} = reply -> reply))
+    assert {:ok, state} = Ingest.journal_reply(state, reply)
     state
   end
 

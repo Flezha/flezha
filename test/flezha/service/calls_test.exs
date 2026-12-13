@@ -41,6 +41,26 @@ defmodule FlezhaTest.Service.CallsTest do
         overrides
       )
 
+  # A caller's out row as the router takes it from `Outbound`.
+  defp out_row(id, overrides),
+    do:
+      Map.merge(
+        %{
+          id: id,
+          target: "factory:agent",
+          key: nil,
+          create: false,
+          channel: "turn",
+          request: "q",
+          response: "ask.response",
+          deadline_at: now() + 5_000,
+          deadline_ms: 5_000,
+          callee: nil,
+          created: false
+        },
+        overrides
+      )
+
   describe "a forward worker delivering calls" do
     defp worker(opts) do
       base = %{
@@ -123,24 +143,8 @@ defmodule FlezhaTest.Service.CallsTest do
 
       stub(RelayManager, :get_relay_pid, fn @ns, "gateway" -> {:ok, test_pid} end)
 
-      request = fn id, text ->
-        %{
-          id: id,
-          target: "factory:agent",
-          key: "anna-42",
-          create: false,
-          channel: "turn",
-          request: text,
-          response: "ask.response",
-          deadline_at: now() + 5_000,
-          deadline_ms: 5_000,
-          callee: nil,
-          created: false
-        }
-      end
-
-      CallDelivery.request(@ns, "gateway", request.("c1", "turn 1"))
-      CallDelivery.request(@ns, "gateway", request.("c2", "turn 2"))
+      for {id, text} <- [{"c1", "turn 1"}, {"c2", "turn 2"}],
+          do: CallDelivery.request(@ns, "gateway", out_row(id, %{key: "anna-42", request: text}))
 
       assert_receive {:reached, "turn 1", "c1", opts}
       assert_receive {:reached, "turn 2", "c2", _opts}
@@ -432,6 +436,31 @@ defmodule FlezhaTest.Service.CallsTest do
                call_to("carol-1", if_absent: :not_found)
 
       assert FakeStartRegistry.started() == []
+    end
+
+    test "a routed request reaches the relay it names with its list; an absent one starts nothing",
+         %{registry: registry} do
+      test_pid = self()
+
+      stub(RelayManager, :get_relay_pid, fn
+        @ns, "gateway" -> {:ok, test_pid}
+        @ns, id -> FakeStartRegistry.pid_of(registry, id)
+      end)
+
+      assert {:spawned, "pricing-eu"} = call_to("pricing-eu", [])
+
+      routed = &out_row(&1, %{target: "routed:" <> &2, only: ["pricing"], channel: "quote"})
+
+      CallDelivery.request(@ns, "gateway", routed.("r1", "pricing-eu"))
+      assert_receive {:"$gen_cast", {:call_accepted, "r1", "pricing-eu", false}}
+      {:ok, pid} = FakeStartRegistry.pid_of(registry, "pricing-eu")
+      assert [{"q", %{call: "r1", only: ["pricing"], factory: nil}}] = Instance.calls(pid)
+
+      CallDelivery.request(@ns, "gateway", routed.("r2", "ghost"))
+      assert_receive {:"$gen_call", from, {:call_answer, "r2", outcome}}
+      GenServer.reply(from, :ok)
+      assert {:error, %Flezha.Error{code: "relay.not_found"}} = outcome.result
+      assert [%{id: "pricing-eu"}] = FakeStartRegistry.started()
     end
 
     test "a creation past the namespace's max_relays is quota.exceeded" do

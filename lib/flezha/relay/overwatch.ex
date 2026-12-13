@@ -136,6 +136,9 @@ defmodule Flezha.Relay.Overwatch do
     # The outside callers waiting on this relay for an answer; each row's
     # deadline is armed under the timer family `:call`.
     calls: %Inbound{},
+    # Each routed call end's channel, with the factories it may reach, read
+    # from the factory's graph at bind.
+    routed: %{},
     # Whether this process handed its state to a move's target: it ends as a
     # move, whether or not the relay has a declared entry.
     handed_over?: false,

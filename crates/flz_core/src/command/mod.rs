@@ -12,6 +12,7 @@ use crate::pb::{CommandRequest, CommandResponse, ControlFrame};
 use crate::runner::RunnerNode;
 use crate::{command, ErrorModel};
 
+mod callable_channels;
 pub mod cell_state;
 mod cell_status;
 mod compact;
@@ -182,10 +183,8 @@ fn classify(command: Option<Command>) -> Result<CommandActionType, CommandDecode
     Ok(match command {
         Some(Command::AssignRunnerId(c)) => regular(c),
         Some(Command::ConnectSocket(c)) => regular(c),
-        Some(Command::AddRelay(c)) => match crate::host::pending_leave(&c.relay_id) {
-            Some(pending) => CommandActionType::AfterLeave(pending),
-            None => regular(c),
-        },
+        Some(Command::AddRelay(c)) => crate::host::pending_leave(&c.relay_id)
+            .map_or_else(|| regular(c), CommandActionType::AfterLeave),
         Some(Command::RemRelay(c)) => relay_stop::classify(c.drain_within_ms, c),
         Some(Command::MigrationSerialization(c)) => relay_stop::classify(c.drain_within_ms, c),
         Some(Command::MigrationDeserialization(c)) => regular(c),
@@ -199,6 +198,7 @@ fn classify(command: Option<Command>) -> Result<CommandActionType, CommandDecode
         Some(Command::StepsStop(c)) => regular(c),
         Some(Command::ParkPayloadAck(c)) => regular(c),
         Some(Command::EffectResults(c)) => regular(c),
+        Some(Command::CallableChannels(c)) => regular(c),
         Some(Command::TaskletActivity(c)) => CommandActionType::OffReader(Box::new(c)),
         Some(Command::RunnerShutdownNotification(_))
         | Some(Command::RestoreInitStateResponse(_))

@@ -553,13 +553,21 @@ defmodule Flezha.Relay.Calls.Inbound do
       do: {"call.not_accepted", %{}}
   end
 
-  # A factory call reaches only an instance of that factory, whatever the key
-  # that named it said.
+  # A call reaches only an instance of the factories its caller may reach,
+  # whatever its key or its route named: a factory call's one, or the list
+  # of a routed end, which the caller's graph gave and its request cannot widen.
   defp factory_refusal(%Overwatch{factory_id: actual} = state, %{factory: factory})
        when is_binary(factory) and factory != actual,
        do:
          {"relay.factory_mismatch",
           %{namespace: state.namespace, factory: factory, actual: actual}}
+
+  defp factory_refusal(%Overwatch{factory_id: actual} = state, %{only: only})
+       when is_list(only),
+       do:
+         unless(actual in only,
+           do: {"relay.not_allowed", %{target: state.id, only: Enum.join(only, ", ")}}
+         )
 
   defp factory_refusal(_state, _call), do: nil
 

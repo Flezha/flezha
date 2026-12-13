@@ -15,6 +15,8 @@ defmodule FlezhaTest.System.RelayCallE2ETest do
     * `call_orders_steps` is `call_orders` as a steps session, whose asking
       tasklet's channel ends only in the call: no runtime journals a handoff
       for it;
+    * `call_router` routes each turn to the relay it names, which only a
+      `call_pricing` relay may be, and reads the tools it may call;
 
   a call waiting on a session that ends `cancelled` and keeps nothing,
   answered with that status; and the crash drills of a durable pair, each
@@ -191,6 +193,58 @@ defmodule FlezhaTest.System.RelayCallE2ETest do
     end
 
     Process.exit(calls, :kill)
+  end
+
+  test "a routed end reaches the pricing relay each request names, and no other factory", ctx do
+    boot(ctx)
+
+    [eu, us] =
+      for region <- ["pricing-eu", "pricing-us"],
+          do: start(ctx.namespace, "call_pricing", :flow, unique(region))
+
+    orders = start(ctx.namespace, "call_orders", :flow, unique("ordering"))
+    router = start(ctx.namespace, "call_router", :flow, unique("router"), ctx.collector)
+
+    for relay <- [eu, us, orders], do: send_in(ctx.namespace, router, relay <> ":q")
+
+    # Each line ends with the tools `ctx.callable()` read: `call_pricing`'s only.
+    tools = " tools=call_pricing_in"
+
+    assert Enum.sort(lines(ctx.collector, 3)) ==
+             Enum.sort([
+               "#{eu}:q=ok:price:#{eu}:q@#{eu}/false" <> tools,
+               "#{us}:q=ok:price:#{us}:q@#{us}/false" <> tools,
+               "#{orders}:q=error:relay.not_allowed@#{orders}/false" <> tools
+             ])
+  end
+
+  # The agent shape rides the java fixture: a `tool <name> <arguments>` turn
+  # and a runner whose `call_pricing` announces one more channel.
+  @tag skip:
+         FlezhaTest.SystemCase.skip_unless(NodeTestHelper.runtime() == :java, "a java fixture")
+  test "an agent calls the tool a model picked, and a channel deployed later joins its tools",
+       ctx do
+    boot(ctx)
+    pricing = start(ctx.namespace, "call_pricing", :flow, unique("pricing"))
+    router = start(ctx.namespace, "call_router", :flow, unique("router"), ctx.collector)
+    tool = ~s(tool call_pricing_in {"relay":"#{pricing}","text":"q"})
+
+    send_in(ctx.namespace, router, tool)
+    assert lines(ctx.collector, 1) == ["q=ok:price:q@#{pricing}/false tools=call_pricing_in"]
+
+    fx = [{"FLEZHA_CALL_PRICING_FX", "1"}]
+    boot_runner(ctx.namespace, ctx.ctx, unique_id_path(), release?: false, extra_env: fx)
+    widened = "q=ok:price:q@#{pricing}/false tools=call_pricing_in,call_pricing_quote_fx"
+
+    # The update reaches the router's runner on its own; no rebind asks for it.
+    assert NodeTestHelper.wait_until(
+             fn ->
+               send_in(ctx.namespace, router, tool)
+               widened in collected(ctx.collector)
+             end,
+             30_000,
+             500
+           )
   end
 
   test "a gateway creates a session, reaches it again, and outlives its failed turn", ctx do

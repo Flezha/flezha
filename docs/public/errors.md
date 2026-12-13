@@ -534,6 +534,7 @@ SDK raises or returns its one error type carrying them.
 | `relay.no_runner` | unavailable | 7 | the relay has no runner bound to it yet |  |
 | `relay.no_runners` | unavailable | 7 | no runner is connected in namespace '{namespace}' | `flz runner list --namespace {namespace}` |
 | `relay.not_accepting_input` | unavailable | 7 | relay '{relay}' is not ready to accept input yet |  |
+| `relay.not_allowed` | denied | 4 | '{target}' is outside what this routed call may reach, the factories {only} |  |
 | `relay.not_found` | not_found | 5 | relay '{relay}' is not running in namespace '{namespace}' | `flz relay list --namespace {namespace}` |
 | `relay.not_running` | unavailable | 7 | relay '{relay}' is not running; start it first | `flz relay list` |
 | `relay.outside_retention` | invalid | 2 | seq {target} of Cell '{cell}' is older than its retention window; the earliest point kept is seq {earliest} |  |
@@ -801,6 +802,7 @@ SDK raises or returns its one error type carrying them.
 | `topology.relay_field_on_tasklet` | invalid | 2 | tasklet '{tasklet}' declares {fields}, which a relay declaration carries; declare the short form with {instead} |  |
 | `topology.retired_callback` | invalid | 2 | tasklet '{tasklet}' defines {callback}, which no longer exists; use {instead} |  |
 | `topology.retry_max_zero` | invalid | 2 | channel '{channel}' declared retry_max 0; at least one attempt is required (fail an input as non-retryable to park it without retries) |  |
+| `topology.routed_call_without_factories` | invalid | 2 | channel '{channel}' ends in a routed call that lists {count} factories; a routed call lists between 1 and 32 factories it may reach |  |
 | `topology.schema_floor_above_version` | invalid | 2 | tasklet '{tasklet}' reads back to schema version {floor}, above its own schema version {version} |  |
 | `topology.schema_floor_without_migration` | invalid | 2 | tasklet '{tasklet}' reads back to schema version {floor} but supplies no migration, so the first older record would fail instead of the start |  |
 | `topology.schema_invalid` | invalid | 2 | channel '{channel}' declares a schema that cannot be announced: {reason} | `give a JSON Schema object with a type, for example {"type": "object"}, on a json channel` |

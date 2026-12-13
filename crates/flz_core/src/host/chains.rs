@@ -283,11 +283,23 @@ fn close_on_call(
     issues: &mut Vec<TopologyIssue>,
 ) {
     let channel = derived.name.clone();
-    if end.target.is_some() == end.factory.is_some() {
+    let named = [
+        end.target.is_some(),
+        end.factory.is_some(),
+        end.only.is_some(),
+    ];
+    if named.into_iter().filter(|named| *named).count() != 1 {
         issues.push(TopologyIssue::DeclarationUnreadable {
             reason: format!(
-                "the call on channel '{channel}' names neither or both of a target and a factory"
+                "the call on channel '{channel}' names not exactly one of a target, a factory and a routed list"
             ),
+        });
+    }
+    let count = end.only.as_ref().map_or(1, Vec::len);
+    if !(1..=crate::channel::ROUTED_ONLY_MAX).contains(&count) {
+        issues.push(TopologyIssue::RoutedCallWithoutFactories {
+            channel: channel.clone(),
+            count,
         });
     }
     if end.deadline_ms == 0 {

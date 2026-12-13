@@ -14,7 +14,8 @@ defmodule Flezha.Runner.FleetManager.Factories do
   """
 
   alias Flezha.Relay.ClassRegistry
-  alias Flezha.Runner.FleetManager.Roster
+  alias Flezha.Runner.ControlUnit
+  alias Flezha.Runner.FleetManager.{Callable, Cluster, Roster}
   alias Flezha.Service.HubManager
 
   require Logger
@@ -214,7 +215,8 @@ defmodule Flezha.Runner.FleetManager.Factories do
       retry_max: integer(channel["retry_max"]),
       retry_backoff_ms: integer(channel["retry_backoff_ms"]),
       call_deadline_ms: integer(channel["call_deadline_ms"]),
-      call_create: boolean(channel["call_create"])
+      call_create: boolean(channel["call_create"]),
+      call_only: texts(channel["call_only"])
     }
   end
 
@@ -532,4 +534,75 @@ defmodule Flezha.Runner.FleetManager.Factories do
     |> Enum.reject(&(&1 in [nil, unspecified]))
     |> Enum.uniq()
   end
+
+  # Every factory the routed ends of a `Callable.routed/1` map list, each once.
+  defp listed(routed), do: routed |> Map.values() |> Enum.concat() |> Enum.uniq()
+
+  @doc """
+  The routed ends of `graph`, a relay's factory graph, as `Callable.routed/1` gives
+  them, once their callable list is sent to the relay's runner: at bind, ahead
+  of any input that could read it. A runner that cannot take the list keeps
+  its last copy, which the next change replaces.
+  """
+  @spec bind_callable(%{namespace: String.t(), runner_id: String.t()}, String.t(), %{
+          graph: map() | nil
+        }) ::
+          %{String.t() => [String.t()]}
+  def bind_callable(%{namespace: namespace, runner_id: runner}, factory, %{graph: graph}) do
+    routed = Callable.routed(graph)
+    :ok = send_list(namespace, factory, [runner], listed(routed))
+    routed
+  end
+
+  defp send_list(_namespace, _factory, _runners, []), do: :ok
+
+  defp send_list(namespace, factory, runners, only) do
+    json = namespace |> relay_api() |> Callable.entries(only) |> Jason.encode!()
+    frame = %RunnerCommands.CallableChannels{factory_id: factory, entries_json: json}
+
+    for runner <- runners,
+        {:error, reason} <- [ControlUnit.send_control_await(runner, {:callable_channels, frame})],
+        do:
+          Logger.warning(
+            "[Factories] callable list of #{factory} unsent to #{runner}: #{inspect(reason)}"
+          )
+
+    :ok
+  end
+
+  # The namespace's factories as `Relay.api` answers them, decoded.
+  defp relay_api(namespace) do
+    Cluster.global_factories(namespace).rows
+    |> Enum.map(&%{factory: &1.id, description: &1.description, channels: &1.api})
+    |> Jason.encode!()
+    |> Jason.decode!()
+  end
+
+  @doc """
+  An announcement took `namespace`'s factory table from `was` to `now`:
+  each factory whose routed ends list one whose announced API changed has its
+  list sent again to every runner announcing it, off the caller's process.
+  Answers `now`.
+  """
+  @spec announce_callable(map(), map(), String.t()) :: map()
+  def announce_callable(was, now, namespace) do
+    [old, new] = for state <- [was, now], do: Map.get(state.namespace_factories, namespace, %{})
+    changed = for {id, info} <- new, announced_api(info) != announced_api(old[id]), do: id
+
+    callers =
+      for {id, info} <- new,
+          only = announced_graph(info, nil).graph |> Callable.routed() |> listed(),
+          Enum.any?(only, &(&1 in changed)),
+          do: {id, Map.keys(info.adverts), only}
+
+    if callers != [],
+      do:
+        Task.start(fn ->
+          for {id, runners, only} <- callers, do: send_list(namespace, id, runners, only)
+        end)
+
+    now
+  end
+
+  defp announced_api(info), do: announced_row(factory_entry(info), nil).api
 end

@@ -255,6 +255,10 @@ impl Interpreter {
             "call_factory" => (format!(r#""factory":"{arg}""#), "500", true),
             "call_factory_nocreate" => (format!(r#""factory":"{arg}""#), "500", false),
             "call_deadline" => (r#""target":"pricing""#.to_string(), arg, true),
+            "call_routed" => {
+                let only: Vec<&str> = arg.split(',').filter(|f| !f.is_empty()).collect();
+                (format!(r#""only":{only:?}"#), "500", false)
+            }
             other => panic!("the fixture spells a call this interpreter does not map: {other}"),
         };
         let chains = match (verb, self.channels[at].producer) {

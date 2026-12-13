@@ -91,6 +91,7 @@ codes! {
     CallOutsidePerInputLoop => "topology.call_outside_per_input_loop",
     CallWithoutKey => "topology.call_without_key",
     CallDeadlineZero => "topology.call_deadline_zero",
+    RoutedCallWithoutFactories => "topology.routed_call_without_factories",
     CallResponseUnread => "topology.call_response_unread",
     MalformedResponse => "call.malformed_response",
 
@@ -118,6 +119,7 @@ codes! {
     UnknownActivationToken => "runtime.unknown_activation_token",
     PrepareUnknownChannel => "runtime.prepare_unknown_channel",
     RelayNotFound => "runtime.relay_not_found",
+    RelayNotAllowed => "relay.not_allowed",
     RelayNotLocal => "runtime.relay_not_local",
     RelayMessageUnsupported => "runtime.relay_message_unsupported",
     UnreadableReply => "runtime.unreadable_reply",

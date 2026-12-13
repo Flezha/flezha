@@ -217,6 +217,9 @@ defmodule Flezha.Service.Calls.Router do
     )
   end
 
+  defp reach(namespace, caller, %{target: "routed:" <> target} = request, context),
+    do: reach(namespace, caller, %{request | target: "id:" <> target}, context)
+
   defp reach(namespace, caller, %{target: "factory:" <> factory} = request, context) do
     RelayManager.spawn_or_deliver(
       namespace,
@@ -240,7 +243,8 @@ defmodule Flezha.Service.Calls.Router do
       deadline_at: request.deadline_at,
       answer_channel: Map.get(request, :answer_channel),
       created: false,
-      factory: factory
+      factory: factory,
+      only: Map.get(request, :only)
     }
 
   defp metadata(%{channel: channel}), do: RelayManager.channel_metadata(channel)

@@ -11,9 +11,7 @@ when an answer leaves per durability tier, deadlines, ordering, bounds on pendin
 across a handover or a crash, and the relay's public API: its entry channels with their format,
 description and schema, kept per namespace and factory, listed by `Relay.api` and called by value
 with `Relay.call_channel`.
-
 ## Requirements
-
 ### Requirement: An outside call SHALL carry a token only the controller writes
 
 An input an outside caller sends SHALL enter its relay through the Overwatch's call entry
@@ -314,10 +312,15 @@ be one of:
   deadline_ms: n)`, started with the request as its first input when no instance holds that id,
   unless the end says `create: false`, which SHALL answer `relay.not_found` instead;
 - with no `key_by`, a new steps instance of the factory per call, under a generated id; a
-  flow factory there SHALL be answered `relay.factory_not_steps`.
+  flow factory there SHALL be answered `relay.factory_not_steps`;
+- for a routed end, `call(routed, only: [factories], deadline_ms: n)`, the relay id and entry
+  channel each value names in its `Routed` envelope: a running or sleeping instance, or a
+  partition group whose member the envelope's key chooses. A routed end SHALL start no instance,
+  and an id no instance holds SHALL be answered `relay.not_found`.
 
-The request SHALL enter the callee on the entry channel the end names with `channel:`, or, when it
-names none, on the callee's first declared entry channel. The callee's output on the channel the
+The request SHALL enter the callee on the entry channel the end names with `channel:` (for a routed
+end, the channel the envelope names), or, when it names none, on the callee's first declared entry
+channel. The callee's output on the channel the
 end names with `answer_channel:`, or, when it names none, its first output for the request, SHALL
 be the call's answer. The target SHALL always be resolved in the caller's namespace, and a factory
 call SHALL reach only an instance of that factory: a key naming a running instance of another
@@ -355,6 +358,19 @@ invocation that made it.
 
 - **WHEN** two callers call the factory `agent` for the key `bob-7` at the same moment and no instance holds it
 - **THEN** exactly one instance `bob-7` SHALL start, both requests SHALL reach it, and exactly one of the two `Response`s SHALL say `created: true`
+
+#### Scenario: Each record reaches the relay it names
+
+- **WHEN** a relay ends a chain in a routed end listing `pricing`, and two values reach it naming
+  `pricing-eu` on channel `quote` and `pricing-us` on channel `quote`, both instances of `pricing`
+- **THEN** each request SHALL reach the instance it names on `quote`, and each `Response` SHALL
+  name that instance in `target`
+
+#### Scenario: A routed call starts nothing
+
+- **WHEN** a value reaching a routed end names `pricing-asia`, which no instance holds
+- **THEN** the caller SHALL receive a `Response` carrying `relay.not_found`, and no instance SHALL
+  start
 
 ### Requirement: A relay call's token SHALL come only from the controller's delivery
 
@@ -834,3 +850,87 @@ instances.
 
 - **WHEN** a namespace `viewer` token lists tools
 - **THEN** no relay tool is listed
+
+### Requirement: A routed call end SHALL reach only the factories it lists
+
+A routed call end SHALL name the factories it may reach, at least one and at most 32. Each SDK's
+builder SHALL require the list, and registration SHALL refuse a graph whose routed end has none,
+or more than 32, with `topology.routed_call_without_factories`. The list SHALL be read from the graph the
+caller was bound with and carried to the callee by the controller's own delivery, never from a
+request's metadata. A callee whose factory is not in the list SHALL answer the call
+`relay.not_allowed`, naming the callee and the list, and nothing SHALL
+be delivered.
+
+#### Scenario: A relay outside the list is refused
+
+- **WHEN** an agent's routed end lists `orders` and `pricing`, and a value reaching it names the
+  relay `admin`, an instance of the factory `admin`
+- **THEN** the agent SHALL receive a `Response` carrying `relay.not_allowed`, and `admin` SHALL
+  receive no input
+
+#### Scenario: Request metadata cannot widen the list
+
+- **WHEN** a routed request reaches the controller carrying metadata that names `admin` as allowed
+- **THEN** the callee `admin` SHALL still answer `relay.not_allowed`
+
+#### Scenario: A routed end without a list is refused at registration
+
+- **WHEN** a runner announces a graph with a routed call end whose factory list is empty
+- **THEN** registration SHALL be refused with `topology.routed_call_without_factories`
+
+### Requirement: Every SDK SHALL offer the routed end, the `Routed` envelope and `ctx.callable()`
+
+Each SDK (Rust, Java, Node, Python, Ruby, PHP, Elixir, Go) SHALL offer a routed call end, a
+`Routed` envelope carrying a relay id, an entry channel, an optional key and the request value,
+and `ctx.callable()`, which SHALL return one entry per described entry channel of the factories
+the relay's routed ends list. Each entry SHALL carry `name` (the MCP tool name the controller's
+MCP endpoint gives that channel), `description`, `inputSchema` (the input schema the MCP
+endpoint gives that tool, its `relay` and `key` arguments included), `factory`, `channel` and
+`argument` (the argument holding the request value, or none when its properties sit beside
+`relay` and `key`).
+Each SDK SHALL offer a helper that builds a `Routed` from an entry's name and a tool call's
+arguments, splitting them into relay, key and value by the rule the MCP endpoint uses, and
+SHALL raise `relay.not_allowed` for a name the list does not hold. A routed end's answer SHALL
+be decoded with the end's codec, JSON by default.
+
+#### Scenario: The list matches the MCP tools
+
+- **WHEN** a relay's routed end lists `orders`, and `orders` describes the channel `place`
+- **THEN** `ctx.callable()` SHALL hold one entry whose `name`, `description` and `inputSchema`
+  equal those of the `orders_place` tool that `tools/list` on `flz mcp` returns, with `factory`
+  `orders` and `channel` `place`
+
+#### Scenario: A model's tool call becomes a routed request
+
+- **WHEN** a tasklet builds a `Routed` from the name `orders_place` and the arguments
+  `{"relay": "orders-eu", "pair": "EUR/USD", "amount": 1000}`
+- **THEN** the envelope SHALL name the relay `orders-eu`, the channel `place` and the value
+  `{"pair": "EUR/USD", "amount": 1000}`
+
+#### Scenario: Same behaviour in every SDK
+
+- **WHEN** the routed-call e2e scenario is run with a test relay in each SDK
+- **THEN** each one reaches the named relay, receives its `Response`, and reads the same
+  `ctx.callable()` entries
+
+### Requirement: The runner SHALL keep the callable list the controller sends
+
+When a relay whose graph has a routed end is bound, the controller SHALL send its factory's
+callable list to the runner it is bound on. The controller SHALL send an updated list, to every runner
+announcing such a factory, when a factory in its lists announces a different API, and SHALL NOT
+send one when an announcement leaves the API unchanged. `ctx.callable()` SHALL read the runner's copy and SHALL NOT wait on the controller.
+A routed call to a channel that left the callee's API SHALL be answered with the unknown-channel
+error a call to an undeclared channel receives today.
+
+#### Scenario: A deployed channel appears in the list
+
+- **WHEN** a relay with a routed end listing `pricing` is bound, and a runner then deploys
+  `pricing` with a new described channel `quote_fx`
+- **THEN** a later `ctx.callable()` SHALL include `pricing_quote_fx` without the relay being
+  rebound
+
+#### Scenario: Reading the list makes no request
+
+- **WHEN** a tasklet calls `ctx.callable()` a thousand times in one invocation
+- **THEN** no frame SHALL be sent to the controller for those reads
+

@@ -22,6 +22,7 @@ defmodule Flezha.Relay.Calls.Outbound do
   @typedoc "One of this relay's own pending calls, by its call id."
   @type call_id :: binary()
   @type out_row :: %{
+          optional(:only) => [binary()],
           target: binary(),
           key: binary() | nil,
           create: boolean(),
@@ -163,6 +164,7 @@ defmodule Flezha.Relay.Calls.Outbound do
     do: %{result: {:error, error}, target: row.callee || target_name(row), created: row.created}
 
   defp target_name(%{target: "id:" <> id}), do: id
+  defp target_name(%{target: "routed:" <> id}), do: id
   defp target_name(%{target: "factory:" <> factory, key: key}), do: key || factory
 
   # The error that ends a call at its deadline, named after the call's target.
@@ -198,6 +200,7 @@ defmodule Flezha.Relay.Calls.Outbound do
   @spec request(Overwatch.t(), binary(), map(), boolean()) :: Overwatch.t()
   def request(%Overwatch{} = state, message, metadata, durable?) do
     {id, row} = request(message, metadata, durable?)
+    row = routed_only(state, row, metadata)
 
     # A call sent again while it waits: its outcome answers the newest copy's hold.
     cond do
@@ -211,6 +214,13 @@ defmodule Flezha.Relay.Calls.Outbound do
         send_request(state, id, row)
     end
   end
+
+  # A routed request reaches only the factories its end lists in the graph
+  # this relay was bound with, whatever the request's own metadata says.
+  defp routed_only(state, %{target: "routed:" <> _} = row, metadata),
+    do: Map.put(row, :only, Map.get(state.routed, metadata["channel"], []))
+
+  defp routed_only(_state, row, _metadata), do: row
 
   defp answered?(%Overwatch{} = state, id), do: Ingest.retained?(state, "r:" <> id)
 

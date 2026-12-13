@@ -187,8 +187,12 @@ pub struct PluginSink {
 /// request as an edge applies its own.
 #[derive(Clone)]
 pub struct CallEnd {
-    /// `id:<instance or group>` or `factory:<factory id>`.
+    /// `id:<instance or group>`, `factory:<factory id>`, or [`ROUTED`] for an
+    /// end whose requests each name their relay.
     pub target: Arc<str>,
+    /// The factories a routed end may reach; the controller reads them from
+    /// the graph, never from a request.
+    pub only: Vec<String>,
     pub create: bool,
     pub deadline_ms: u64,
     /// The callee's entry channel the request enters on.
@@ -224,14 +228,46 @@ impl CallEnd {
             .collect()
     }
 
+    /// Whether each request names its own relay and entry channel.
+    pub fn routed(&self) -> bool {
+        &*self.target == ROUTED
+    }
+
+    /// A routed end's route as a host wrote it beside its request: the relay
+    /// under `flz.call` and the entry channel under `flz.call_channel`, the
+    /// keys the core strips from every other output.
+    pub fn route_of(&self, metadata: &[(String, String)]) -> Option<(String, String)> {
+        let read = |name: &str| {
+            let found = metadata.iter().find(|(key, _)| key == name);
+            found.map(|(_, value)| value.clone()).unwrap_or_default()
+        };
+        self.routed()
+            .then(|| (read(CALL_TARGET_KEY), read(CALL_CHANNEL_KEY)))
+    }
+
     /// The metadata every request of this end carries: the target, whether
     /// it may create its callee (only when it may not), the Response channel,
     /// the wall-clock millisecond its call expires (`now_ms` plus the
     /// deadline), the callee's entry and answer channels when named, and the
-    /// request's key when it has one.
-    pub fn stamps(&self, key: Option<&str>, now_ms: u64) -> Vec<(String, String)> {
+    /// request's key when it has one. A routed end's target and entry channel
+    /// are its request's `route`, its target spelled `routed:<relay>`.
+    pub fn stamps(
+        &self,
+        key: Option<&str>,
+        route: Option<(&str, &str)>,
+        now_ms: u64,
+    ) -> Vec<(String, String)> {
+        let (target, channel) = if self.routed() {
+            let (relay, channel) = route.unwrap_or_default();
+            (
+                format!("{ROUTED}:{relay}"),
+                Some(channel).filter(|c| !c.is_empty()),
+            )
+        } else {
+            (self.target.to_string(), self.channel.as_deref())
+        };
         let mut stamps = vec![
-            (CALL_TARGET_KEY.to_string(), self.target.to_string()),
+            (CALL_TARGET_KEY.to_string(), target),
             (CALL_RESPONSE_KEY.to_string(), self.response.to_string()),
             (
                 DEADLINE_AT_KEY.to_string(),
@@ -241,7 +277,7 @@ impl CallEnd {
         if !self.create {
             stamps.push((CALL_CREATE_KEY.to_string(), "false".to_string()));
         }
-        if let Some(channel) = &self.channel {
+        if let Some(channel) = channel {
             stamps.push((CALL_CHANNEL_KEY.to_string(), channel.to_string()));
         }
         if let Some(channel) = &self.answer_channel {
@@ -265,6 +301,10 @@ pub const CALL_RESPONSE_KEY: &str = "flz.call_response";
 pub const CALL_CHANNEL_KEY: &str = "flz.call_channel";
 pub const CALL_ANSWER_CHANNEL_KEY: &str = "flz.call_answer_channel";
 pub const DEADLINE_AT_KEY: &str = "flz.deadline_at";
+/// The target of a call end whose requests each name their relay.
+pub const ROUTED: &str = "routed";
+/// The most factories a routed end may list.
+pub const ROUTED_ONLY_MAX: usize = 32;
 
 pub struct ChannelDescriptor {
     pub name: Arc<str>,

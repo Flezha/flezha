@@ -73,6 +73,7 @@ defmodule Flezha.McpRelayToolsTest do
   use ExUnit.Case, async: true
 
   alias Flezha.Mcp
+  alias FlezhaTest.Helper.FleetStateHelper
 
   @place %{
     "channel" => "place",
@@ -83,19 +84,7 @@ defmodule Flezha.McpRelayToolsTest do
     "answer_schema" => %{"type" => "object", "properties" => %{"status" => %{"type" => "string"}}}
   }
 
-  defp channel(name, codec, extra \\ %{}) do
-    Map.merge(
-      %{
-        "channel" => name,
-        "codec" => codec,
-        "schema" => nil,
-        "description" => "#{name} it",
-        "answer_codec" => nil,
-        "answer_schema" => nil
-      },
-      extra
-    )
-  end
+  defp channel(name, codec, extra \\ %{}), do: FleetStateHelper.api_channel(name, codec, extra)
 
   defp channels do
     [
@@ -186,6 +175,29 @@ defmodule Flezha.McpRelayToolsTest do
 
     refute Enum.any?(Map.values(tools), &(&1[:description] == "Demo orders: Shadows place")),
            "a second channel that names the same tool is not listed"
+  end
+
+  test "a routed end's callable list is the tools/list entries of the factories it lists" do
+    listed = tools(catalogue(["Relay.call_channel"]))
+
+    factories = [
+      %{"factory" => "orders", "description" => "Demo orders", "channels" => channels()},
+      %{"factory" => "billing", "description" => nil, "channels" => [channel("bill", "text")]}
+    ]
+
+    entries = Flezha.Runner.FleetManager.Callable.entries(factories, ["orders"])
+    assert entries != []
+
+    for entry <- entries do
+      assert Map.take(listed[entry.name], [:name, :description, :inputSchema]) ==
+               Map.take(entry, [:name, :description, :inputSchema])
+
+      assert entry.factory == "orders"
+    end
+
+    arguments = Map.new(entries, &{&1.channel, &1.argument})
+    assert %{"place" => nil, "note" => "text", "raw" => "input", "routed" => "input"} = arguments
+    refute Map.has_key?(arguments, "audit")
   end
 
   test "a role that may not call relays sees no relay tool and asks for none" do

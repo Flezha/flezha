@@ -23,7 +23,7 @@ pub struct CommandRequest {
     pub reference_id: ::prost::alloc::string::String,
     #[prost(
         oneof = "command_request::Command",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 39, 40, 41, 42, 43"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 39, 40, 41, 42, 43, 44"
     )]
     pub command: ::core::option::Option<command_request::Command>,
 }
@@ -107,6 +107,8 @@ pub mod command_request {
         EffectResults(super::EffectResults),
         #[prost(message, tag = "43")]
         TaskletActivity(super::TaskletActivity),
+        #[prost(message, tag = "44")]
+        CallableChannels(super::CallableChannels),
     }
 }
 /// A failure in the error model's one shape (docs/public/errors.md): a stable `code`
@@ -852,7 +854,7 @@ pub struct GraphChannel {
     /// "none", "output" or "call".
     #[prost(string, tag = "5")]
     pub plugin_end: ::prost::alloc::string::String,
-    /// For a "call" end: "id:<relay>" or "factory:<id>"; empty otherwise.
+    /// For a "call" end: "id:<relay>", "factory:<id>" or "routed"; empty otherwise.
     #[prost(string, tag = "6")]
     pub call_target: ::prost::alloc::string::String,
     /// "drop_nothing", "drop_newest" or "drop_oldest".
@@ -870,6 +872,9 @@ pub struct GraphChannel {
     pub call_deadline_ms: ::core::option::Option<u64>,
     #[prost(bool, optional, tag = "11")]
     pub call_create: ::core::option::Option<bool>,
+    /// For a "routed" end: the factories its calls may reach.
+    #[prost(string, repeated, tag = "12")]
+    pub call_only: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
 #[derive(serde::Serialize)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1009,6 +1014,17 @@ pub struct EffectResultAck {
     pub first: bool,
     #[prost(bytes = "vec", tag = "3")]
     pub payload: ::prost::alloc::vec::Vec<u8>,
+}
+/// Controller -> SDK: the channels the routed call ends of factory
+/// `factory_id` may reach, as a JSON array of MCP-shaped tools, each with its
+/// `factory`, `channel` and `argument`. Each frame replaces the last; the core
+/// answers `Relay.callable` from it without asking the Controller.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CallableChannels {
+    #[prost(string, tag = "1")]
+    pub factory_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub entries_json: ::prost::alloc::string::String,
 }
 /// Controller -> SDK, after a bind: the effect results the instance keeps for
 /// its inputs above its floor, in batches each under the frame cap. Answered

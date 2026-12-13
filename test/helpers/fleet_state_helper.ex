@@ -82,6 +82,24 @@ defmodule FlezhaTest.Helper.FleetStateHelper do
   end
 
   @doc """
+  One channel of a factory's announced API, `fields` (string keys) over a
+  channel with no schema and no typed answer.
+  """
+  def api_channel(name, codec, fields \\ %{}) do
+    Map.merge(
+      %{
+        "channel" => name,
+        "codec" => codec,
+        "schema" => nil,
+        "description" => "#{name} it",
+        "answer_codec" => nil,
+        "answer_schema" => nil
+      },
+      fields
+    )
+  end
+
+  @doc """
   The `UpdateFactories` form of a factory entry given in the connect frame's
   form, so a test announces one factory both ways.
   """

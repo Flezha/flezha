@@ -174,12 +174,14 @@ fn build_channel(
 /// chain's transform and key on its own side and ships the key it computed.
 pub fn call_end(derived: &super::register::DerivedCall) -> crate::channel::CallEnd {
     let end = &derived.end;
-    let target = match (&end.target, &end.factory) {
-        (_, Some(factory)) => format!("factory:{factory}"),
-        (target, None) => format!("id:{}", target.as_deref().unwrap_or_default()),
+    let target = match (&end.target, &end.factory, &end.only) {
+        (_, _, Some(_)) => crate::channel::ROUTED.to_string(),
+        (_, Some(factory), None) => format!("factory:{factory}"),
+        (target, None, None) => format!("id:{}", target.as_deref().unwrap_or_default()),
     };
     crate::channel::CallEnd {
         target: Arc::from(target),
+        only: end.only.clone().unwrap_or_default(),
         create: end.create,
         deadline_ms: end.deadline_ms,
         channel: end.channel.as_deref().map(Arc::from),

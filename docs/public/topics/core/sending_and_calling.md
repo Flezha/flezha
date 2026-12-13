@@ -32,11 +32,13 @@ entry channel, and the entry channels with their formats are the relay's
    6. [A partition group](#a-partition-group)
    7. [Authorization of a call](#authorization-of-a-call)
 5. [AI agents and tool calling](#ai-agents-and-tool-calling)
+   1. [Calling a tool the model picked](#calling-a-tool-the-model-picked)
 6. [Relay calls: `call(...)`](#relay-calls-call)
    1. [Where a call goes](#where-a-call-goes)
-   2. [The `Response`](#the-response)
-   3. [A steps relay as the caller](#a-steps-relay-as-the-caller)
-   4. [Authorization and quotas](#authorization-and-quotas)
+   2. [Routed calls](#routed-calls)
+   3. [The `Response`](#the-response)
+   4. [A steps relay as the caller](#a-steps-relay-as-the-caller)
+   5. [Authorization and quotas](#authorization-and-quotas)
 7. [Example: a gateway that calls a session](#example-a-gateway-that-calls-a-session)
 8. [When a call ends early](#when-a-call-ends-early)
    1. [Error codes](#error-codes)
@@ -818,6 +820,31 @@ $ echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"orders_p
 {"id":1,"result":{"content":[{"type":"text","text":"{\"amount\":1000,\"pair\":\"EUR/USD\",\"status\":\"placed\"}"}],"isError":false,"structuredContent":{"amount":1000,"pair":"EUR/USD","status":"placed"},"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"flezha","version":"0.1.0"}},"resultType":"complete"},"jsonrpc":"2.0"}
 ```
 
+### Calling a tool the model picked
+
+An agent relay hands a model the tools it may call and sends the call the model picks. Its routed
+end gives both. `ctx.callable()` is the end's list as tools, the same entries `tools/list` gives
+for the listed factories (`name`, `description`, `inputSchema`, with `factory`, `channel` and
+`argument` beside them), and `Routed.fromTool` turns the model's tool name and arguments into the
+request, splitting `relay`, `key` and the value as the MCP endpoint does. A name the list does not
+hold is `relay.not_allowed`.
+
+```java
+@Tasklet.Spec(name = "agent_turn")
+public final class AgentTurn implements Tasklet<ToolCall, Void, Routed> {
+    @Override
+    public void run(ToolCall call, Ctx<Void, Routed> ctx) throws TaskletException {
+        ctx.emit(Routed.fromTool(ctx.callable(), call.name(), call.arguments()));
+    }
+}
+```
+
+The list is kept on the runner and replaced when the controller sees a listed factory's API
+change, so a channel described in a later deploy becomes a tool without rebinding the agent.
+The other SDKs spell it `Routed::from_tool` and `ctx.callable()` (Rust), `routedFromTool` and
+`await ctx.callable()` (Node), `Routed.from_tool` (Python, Ruby, Elixir), `Routed::fromTool`
+(PHP) and `flezha.RoutedRequestFromTool` with `ctx.Callable()` (Go).
+
 ## Relay calls: `call(...)`
 
 One relay calls another by ending a chain of its graph in `call(...)`. Every value that
@@ -833,6 +860,7 @@ into the calling tasklet is fan-in, not a cycle.
 | an id, `call("pricing", ...)` | the instance `pricing`, or, when `pricing` is a partition group, the member that owns the request's key (from a `key_by` before the end) |
 | a factory after a key, `key_by(...)` then `call(factory: "agent", ...)` | the instance of `agent` whose id is the request's key, started with the request as its first input when no instance holds that id |
 | a factory without a key, `call(factory: "triage", ...)` | a new steps instance of `triage` per call, under a generated id |
+| routed, `call(only: ["pricing"], ...)` | the running relay and entry channel each request's `Routed` names, when its factory is listed ([Routed calls](#routed-calls)) |
 
 - The request enters the called relay on the entry channel `channel` names, or on its first
   declared entry channel.
@@ -879,6 +907,110 @@ Registration refuses:
 | `topology.call_without_key` | a factory call with `create: false` and no `key_by` before it |
 | `topology.call_response_unread` | the Response channel feeds no tasklet, so every outcome would be journaled and read by nobody; use `relay_forward` when no outcome is wanted |
 | `topology.call_outside_per_input_loop` | a call in a `once` or `chained` steps relay, which never reads the later message a `Response` is |
+
+### Routed calls
+
+A **routed end** sends each request where the request itself says. The end lists the factories
+it may reach, and each value that reaches it is a `Routed` envelope naming the relay, the entry
+channel, an optional key and the value to send. A router or an agent that picks its target per
+message uses it instead of one fixed end per target.
+
+<!-- tabs-open -->
+
+### Java
+
+```java
+c.input(String.class, "in")
+        .into(RouterAsk.class) // ctx.emit(Routed.of(relay, "in", input))
+        .named("route")
+        .call(CallTarget.routed().only("pricing"), String.class, 500)
+        .into(RouterAnswer.class);
+```
+
+### Rust
+
+```rust
+c.input::<String>("in")
+    .into::<RouterAsk>() // ctx.emit(Routed { relay, channel: "in".into(), value: input.into(), ..Routed::default() })
+    .named("route")
+    .call::<String>(CallTarget::routed(["pricing"]), 500)
+    .into::<RouterAnswer>();
+```
+
+### Node
+
+```js
+c.input('in', { codec: 'text' })
+  .into(routerAsk) // ctx.emit({ relay, channel: 'in', value: input })
+  .named('route')
+  .call({ only: ['pricing'] }, { deadlineMs: 500, codec: 'text' })
+  .into(routerAnswer);
+```
+
+### Python
+
+```python
+(c.input("in", codec="text")
+    .into(RouterAsk)  # ctx.emit(flezha.Routed(relay, "in", value))
+    .named("route")
+    .call(deadline_ms=500, codec="text", only=["pricing"])
+    .into(RouterAnswer))
+```
+
+### Ruby
+
+```ruby
+c.input("in", codec: :text)
+ .into(RouterAsk) # ctx.emit(Flezha::Routed.new(relay:, channel: "in", value: input))
+ .named("route")
+ .call(only: ["pricing"], deadline_ms: 500, codec: :text)
+ .into(RouterAnswer)
+```
+
+### PHP
+
+```php
+$c->input('in', codec: ChannelCodec::Text)
+    ->into(RouterAsk::class) // $ctx->emit(new Routed($relay, 'in', $input))
+    ->named('route')
+    ->call(deadlineMs: 500, codec: ChannelCodec::Text, only: ['pricing'])
+    ->into(RouterAnswer::class);
+```
+
+### Elixir
+
+```elixir
+c
+|> input("in", codec: :text)
+|> into(RouterAsk) # emit(ctx, %Flezha.SDK.Routed{relay: relay, channel: "in", value: input})
+|> named("route")
+|> call(only: ["pricing"], deadline_ms: 500)
+|> into(RouterAnswer)
+```
+
+### Go
+
+```go
+// ctx.Emit(flezha.RoutedRequest{Relay: relay, Channel: "in", Value: in})
+in := flezha.Input[string](c, "in", flezha.InputOptions{Codec: flezha.Text})
+route := flezha.Into(in, routerAsk{}).Named("route")
+answers := flezha.Call[flezha.RoutedRequest, string](route, flezha.CallSpec{
+    Only: []string{"pricing"}, DeadlineMs: 500, Codec: flezha.Text,
+})
+flezha.Into(answers, routerAnswer{})
+```
+
+<!-- tabs-close -->
+
+- A routed end never starts an instance: a relay that is not running is answered
+  `relay.not_found`.
+- The callee checks the list: a relay of a factory the end does not list is answered
+  `relay.not_allowed`, naming the relay and the list, and nothing is delivered.
+- The `Response`'s `request` is the value that was sent, inside a `Routed` whose relay and
+  channel are empty; `target` names the relay that answered.
+- Registration refuses an end that lists no factory or more than 32 as
+  `topology.routed_call_without_factories`.
+- `flz relay graph` shows the end as `→ call routed: pricing`.
 
 ### The `Response`
 
@@ -1159,6 +1291,7 @@ The exit code is `flz`'s for the class ([errors](../../errors.md)).
 | `call.unavailable` | unavailable (7) | the relay is halted, or not ready with no input log to hold the input, its durable append was refused, or its Overwatch went away |
 | `call.target_unkeyed` | invalid (2) | a partition group was called with no key; `details.members` |
 | `relay.factory_mismatch` | conflict (6) | a factory call named an instance of another factory; nothing is delivered |
+| `relay.not_allowed` | denied (4) | a routed call named a relay of a factory its end does not list; nothing is delivered |
 | `topology.channel_ends_twice` | invalid (2) | a channel declares two plugin ends (raised when the relay is declared) |
 | `topology.call_*` | invalid (2) | a `call(...)` end the runtime cannot honour (see above) |
 

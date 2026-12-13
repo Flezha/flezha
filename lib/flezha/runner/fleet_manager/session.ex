@@ -565,7 +565,10 @@ defmodule Flezha.Runner.FleetManager.Session do
 
     state = put_in(state, [:session_facts, session_token], facts)
 
-    state = Factories.store_factories(state, namespace, session_token, factories)
+    state =
+      state
+      |> Factories.store_factories(namespace, session_token, factories)
+      |> then(&Factories.announce_callable(state, &1, namespace))
 
     # The credential that admitted this session, remembered so revoking it can
     # close the session: a runner credential never expires, so nothing else

@@ -115,6 +115,7 @@ fn graph_channel(
         retry_backoff_ms: Some(channel.retry.backoff_base_ms),
         call_deadline_ms: call.map(|call| call.deadline_ms),
         call_create: call.map(|call| call.create),
+        call_only: call.map(|call| call.only.clone()).unwrap_or_default(),
     }
 }
 

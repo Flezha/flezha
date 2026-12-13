@@ -123,13 +123,16 @@ pub enum HostLink {
 }
 
 /// A `call(...)` end as the builder recorded it: exactly one of `target` (an
-/// instance or a partition group) and `factory`.
+/// instance or a partition group), `factory`, and `only`, the factories a
+/// routed end, whose requests each name their relay, may reach.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct HostCall {
     #[serde(default)]
     pub target: Option<String>,
     #[serde(default)]
     pub factory: Option<String>,
+    #[serde(default)]
+    pub only: Option<Vec<String>>,
     pub deadline_ms: u64,
     /// A factory call starts the instance its key names when none holds it.
     #[serde(default = "default_create")]

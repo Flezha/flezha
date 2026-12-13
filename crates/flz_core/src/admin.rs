@@ -54,8 +54,12 @@ impl ErrorModel for AdminError {
 flz_transport::model_error!(AdminError);
 
 /// Run `verb` with `args`, a JSON array of the call's arguments other than the
-/// namespace. Answers the published function's own result as JSON.
+/// namespace. Answers the published function's own result as JSON, except
+/// [`crate::call::CALLABLE_VERB`], which the core answers from its own copy.
 pub fn call(verb: &str, args: &str) -> Result<String, AdminError> {
+    if verb == crate::call::CALLABLE_VERB {
+        return Ok(crate::call::callable_verb(args));
+    }
     let reference_id = format!("admin-{}-{}", verb, crate::util::nonce_suffix());
     let command = pb::command_request::Command::AdminRequest(pb::AdminRequest {
         verb: verb.to_string(),

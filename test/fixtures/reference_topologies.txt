@@ -164,6 +164,7 @@ topology.channel_ends_twice        | call_beside_sink | entry(in); in.into(plain
 topology.call_outside_per_input_loop | call_once_steps | class.run("steps"); entry(in); in.into(plain); plain.named(ask); plain.call(pricing)   | steps
 topology.call_without_key          | call_nocreate_unkeyed | entry(in); in.into(plain); plain.named(ask); plain.call_factory_nocreate(agent) | call
 topology.call_deadline_zero        | call_deadline_zero | entry(in); in.into(plain); plain.named(ask); plain.call_deadline(0)             | call
+topology.routed_call_without_factories | call_routed_empty | entry(in); in.into(plain); plain.named(ask); plain.call_routed()     | call
 topology.call_response_unread      | call_unread      | entry(in); in.into(plain); plain.named(ask); plain.call_unread(pricing)             | call
 topology.keyed_channel_without_plugin_wire | keyed_no_wire    | entry(in); in.into(plain); plain.keyed; plain.into(second)                            | -
 topology.channel_named_twice       | named_twice      | entry(in); in.into(plain); plain.named(a); plain.output(b)                              | -
