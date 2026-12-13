@@ -8,9 +8,7 @@ identifiers with `ctx.stable_id()`, and the testing harness checks that a replay
 identical emits. A call to anything outside the instance goes through `ctx.effect(name, fn)`: the
 result is kept beside the instance's input log for as long as that input, shipped back on every
 bind, and read instead of calling out again on a crash re-run, a replay, a wake or a move.
-
 ## Requirements
-
 ### Requirement: Determinism contract for relay code
 
 The SDK SHALL define a determinism contract binding `Tasklet::run`,
@@ -152,7 +150,10 @@ A tasklet that declares event time (Rust: writes `event_time` in a `#[tasklet]` 
 Each SDK (Rust, Java, Node, Python, Ruby, PHP, Elixir, Go) SHALL offer an `effect`
 call on the tasklet context (in Go the package function `flezha.Effect(ctx, name, fn)`, a Go
 method taking no type parameter) that takes a name and a function, runs the function at most once
-per invocation identity while its result is kept, and returns the function's result. The name
+per invocation identity while its result is kept, and returns the function's result. Calls of one
+invocation MAY run side by side, started through the language's own concurrency; Rust SHALL
+offer `ctx.effects(calls)`, which runs a list of named calls side by side, because its context is
+not shared across threads. PHP SHALL run calls one after another. The name
 SHALL be a non-empty string of at most 255 bytes, refused otherwise with a non-retryable
 error. The result SHALL be encoded as a sink naming no codec encodes a value (bytes as they
 are, a string as UTF-8, anything else as JSON), or by the codec the caller passes, and SHALL
@@ -177,10 +178,22 @@ that returns an awaitable SHALL make `effect` awaitable.
 - **WHEN** a tasklet calls `ctx.effect("", fn)`
 - **THEN** the call raises a non-retryable error naming the rule and `fn` does not run
 
+#### Scenario: Two calls run side by side
+
+- **WHEN** a tasklet starts `ctx.effect("pricing", fn)` and `ctx.effect("risk", fn)` side by side
+  and each function takes 500 ms
+- **THEN** both results are returned after about 500 ms, and each is kept on its own
+
+#### Scenario: A crash between two calls re-runs only the unfinished one
+
+- **WHEN** the runner is killed after the side-by-side call `pricing` finished and while `risk`
+  is still running, and the input is run again
+- **THEN** `pricing` returns its kept result without running, and `risk` runs once
+
 #### Scenario: Same behaviour in every SDK
 
 - **WHEN** the e2e crash scenario above is run with a test tasklet in each SDK
-- **THEN** each one calls its function exactly once across the crash
+- **THEN** each one calls each function exactly once across the crash
 
 ### Requirement: An effect result SHALL be named by where it came from
 
@@ -270,7 +283,9 @@ and send nothing to the controller.
 ### Requirement: `effect` SHALL refuse what it cannot keep
 
 `effect` SHALL raise `effect.outside_invocation` when called through a context whose
-invocation has returned, `effect.nested` when called inside another `effect`'s function,
+invocation has returned, `effect.nested` when a call of the same name is still running in the
+invocation or when its name already ran beside another call in the invocation (a call made inside
+another call's function runs beside it),
 `effect.too_large` (non-retryable) when the encoded result exceeds `FLEZHA_EFFECT_MAX_BYTES`,
 and `effect.not_recorded` (retryable) when the controller does not confirm the result before
 the deadline or answers a failure. A function's own error SHALL propagate unchanged and
@@ -286,10 +301,17 @@ nothing SHALL be kept.
 - **WHEN** `fn` raises
 - **THEN** the error reaches the tasklet unchanged, and a re-run runs `fn` again
 
-#### Scenario: Nested effect is refused
+#### Scenario: A name running twice is refused
 
-- **WHEN** a function passed to `effect` calls `ctx.effect` itself
-- **THEN** the inner call raises `effect.nested`
+- **WHEN** a tasklet starts `ctx.effect("model", fn)` while another `ctx.effect("model", fn)` of
+  the invocation is still running
+- **THEN** the second call raises `effect.nested` and its function does not run
+
+#### Scenario: A name that ran beside another is not used again
+
+- **WHEN** `pricing` ran beside `risk`, or inside `risk`'s function, and the tasklet later calls
+  `ctx.effect("pricing", fn)` in the same invocation
+- **THEN** the call raises `effect.nested` and its function does not run
 
 ### Requirement: A second result for a kept identity SHALL resolve to the first
 
@@ -312,3 +334,4 @@ on the replay pass.
 - **WHEN** a tasklet calls `fn` directly on the replay pass instead of through `effect`, and
   the same call goes through `effect` on the live pass
 - **THEN** the harness replay check fails naming the effect
+

@@ -1,10 +1,11 @@
 defmodule FlezhaTest.System.RecordedEffectsE2ETest do
   @moduledoc """
-  `recorded_effects`: a function run through `ctx.effect` runs once across a
-  runner crash. A durable steps relay's tasklet calls a counting function
-  through `ctx.effect`, then blocks; the runner is SIGKILLed mid-invocation and a
-  released replacement resumes it. The function's run count stays at one,
-  because the replacement is served the result the controller kept.
+  `recorded_effects`: each function run through `ctx.effect` runs once across a
+  runner crash. A durable steps relay's tasklet makes two counting calls side
+  by side, the second blocking in its function; the runner is SIGKILLed once
+  the first result is kept and a released replacement resumes it. The run
+  count ends at two, because the replacement is served the first result and
+  runs only the second call.
 
   Tagged `:system` (boots real runner subprocesses); run with
   `mix test --include system test/system/recorded_effects_e2e_test.exs`.
@@ -28,14 +29,14 @@ defmodule FlezhaTest.System.RecordedEffectsE2ETest do
     describe "transport=#{transport}" do
       @describetag transport: transport
 
-      test "a function run through ctx.effect runs once across a SIGKILL", ctx do
+      test "each of two side-by-side calls runs once across a SIGKILL", ctx do
         counter = Path.join(NodeTestHelper.claim_tmp_dir("flz_effect_e2e"), "model.runs")
 
         drive_crash_resume(ctx, "effect_block_steps", "ok", &kept?(&1, counter),
           first_message: counter
         )
 
-        assert runs(counter) == 1, "the function ran #{runs(counter)} times across the crash"
+        assert runs(counter) == 2, "the functions ran #{runs(counter)} times across the crash"
       end
 
       # The controller's in-memory copy goes too: the relay's Overwatch and its
@@ -53,7 +54,7 @@ defmodule FlezhaTest.System.RecordedEffectsE2ETest do
           end
         )
 
-        assert runs(counter) == 1, "the function ran #{runs(counter)} times across the restart"
+        assert runs(counter) == 2, "the functions ran #{runs(counter)} times across the restart"
       end
     end
   end
@@ -73,7 +74,7 @@ defmodule FlezhaTest.System.RecordedEffectsE2ETest do
         rebind: :heal
       )
 
-      assert runs(counter) == 1, "the function ran #{runs(counter)} times across the move"
+      assert runs(counter) == 2, "the functions ran #{runs(counter)} times across the move"
     end
   end
 
@@ -102,8 +103,9 @@ defmodule FlezhaTest.System.RecordedEffectsE2ETest do
     end
   end
 
-  # The mid-run point: the function ran and the controller kept its result, so
-  # the crash lands between the effect and the commit.
+  # The mid-run point: the first function ran and the controller kept its
+  # result while the second blocks in its function, so the crash lands between
+  # the two calls.
   defp kept?(relay_id, counter),
     do: runs(counter) == 1 and InputLog.effect_results(relay_id, -1) != []
 

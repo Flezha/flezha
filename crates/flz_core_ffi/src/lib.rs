@@ -102,14 +102,16 @@ pub const FLZ_EFFECT_KEPT: i32 = 1;
 pub const FLZ_EFFECT_UNRECORDED: i32 = 2;
 
 /// What a call's place in its invocation is counted by: spawns by offset,
-/// effects by work item and name.
+/// effects by work item and name. `Beside` marks a name that ran beside
+/// another call of its item, which may not be called again.
 #[derive(Hash, PartialEq, Eq)]
 enum Counted {
     Spawn(i64),
     Effect(u32, String),
+    Beside(u32, String),
 }
 
-/// An effect whose function is running, by work item.
+/// An effect whose function is running, by work item and name.
 struct Running {
     name: String,
     identity: String,
@@ -122,11 +124,11 @@ struct Outstanding {
     activation: EngineActivation,
     spawns: Vec<u64>,
     /// Calls made so far per [`Counted`] key: a spawn's position and an
-    /// effect's ordinal in the invocation.
+    /// effect's ordinal in the invocation, and the names marked `Beside`.
     positions: HashMap<Counted, u32>,
-    /// The effects whose functions are running, by work item. A list rather
-    /// than a map: built for every activation, it must cost nothing until an
-    /// effect runs.
+    /// The effects whose functions are running, by work item and name. A list
+    /// rather than a map: built for every activation, it must cost nothing
+    /// until an effect runs.
     effects: Vec<(u32, Running)>,
     /// The next part number per work item: counted per invocation attempt,
     /// and a retry is handed out in an activation of its own.
@@ -212,12 +214,38 @@ impl FlzContext {
 }
 
 impl Outstanding {
-    /// The effect running in `item`, which no longer is.
-    fn take_effect(&mut self, item: u32) -> Option<Running> {
+    /// Admit a call of `name` in `item` when none of that name runs and the
+    /// name never ran beside another call; beginning beside running calls
+    /// marks their names and `name` as having done so.
+    fn admit_effect(&mut self, item: u32, name: &str) -> bool {
+        let mut beside = self
+            .effects
+            .iter()
+            .filter(|(running, _)| *running == item)
+            .map(|(_, call)| call.name.as_str())
+            .peekable();
+        if beside.clone().any(|running| running == name)
+            || self
+                .positions
+                .contains_key(&Counted::Beside(item, name.to_string()))
+        {
+            return false;
+        }
+        if beside.peek().is_some() {
+            for marked in beside.chain([name]) {
+                self.positions
+                    .insert(Counted::Beside(item, marked.to_string()), 0);
+            }
+        }
+        true
+    }
+
+    /// The call of `name` running in `item`, which no longer is.
+    fn take_effect(&mut self, item: u32, name: &str) -> Option<Running> {
         let at = self
             .effects
             .iter()
-            .position(|(running, _)| *running == item)?;
+            .position(|(running, call)| *running == item && call.name == name)?;
         Some(self.effects.swap_remove(at).1)
     }
 

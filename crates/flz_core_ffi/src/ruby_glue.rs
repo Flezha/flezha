@@ -521,18 +521,25 @@ fn effect_begin(token: u64, item: u32, name: String) -> Result<(Symbol, Option<R
 /// Keep the encoded result of the function a `run` begin ran, waiting with the
 /// GVL released for the controller: `nil` to return the call's own result, or
 /// the result the controller kept first.
-fn effect_end(token: u64, item: u32, payload: RString) -> Result<Option<RString>, Error> {
+fn effect_end(
+    token: u64,
+    item: u32,
+    name: String,
+    payload: RString,
+) -> Result<Option<RString>, Error> {
     let ruby = ruby();
     let ctx = context()?;
+    let name = veneer::c_string("effect name", &name)?;
     // Copied while the GVL is held: the wait below releases it.
     let payload = unsafe { payload.as_slice() }.to_vec();
-    let first = without_gvl(move || veneer::effect_end(ctx, token, item, &payload))?;
+    let first = without_gvl(move || veneer::effect_end(ctx, token, item, &name, &payload))?;
     Ok(first.map(|first| ruby.str_from_slice(&first)))
 }
 
 /// End a begun effect without keeping anything. Never waits.
-fn effect_release(token: u64, item: u32) -> Result<(), Error> {
-    veneer::effect_release(context()?, token, item);
+fn effect_release(token: u64, item: u32, name: String) -> Result<(), Error> {
+    let name = veneer::c_string("effect name", &name)?;
+    veneer::effect_release(context()?, token, item, &name);
     Ok(())
 }
 
@@ -696,8 +703,8 @@ pub fn init(ruby: &Ruby) -> Result<(), Error> {
     native.define_module_function("spawn_result", function!(spawn_result, 2))?;
     native.define_module_function("part", function!(part, 3))?;
     native.define_module_function("effect_begin", function!(effect_begin, 3))?;
-    native.define_module_function("effect_end", function!(effect_end, 3))?;
-    native.define_module_function("effect_release", function!(effect_release, 2))?;
+    native.define_module_function("effect_end", function!(effect_end, 4))?;
+    native.define_module_function("effect_release", function!(effect_release, 3))?;
     native.define_module_function("admin_call", function!(admin_call, 2))?;
     native.define_module_function("send_message", function!(send_message, 6))?;
     native.define_module_function("relays", function!(relays, 0))?;

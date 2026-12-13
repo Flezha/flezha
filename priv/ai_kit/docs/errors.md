@@ -264,7 +264,7 @@ SDK raises or returns its one error type carrying them.
 | Code | Class | Exit | Message | Hint |
 |---|---|---|---|---|
 | `effect.bad_name` | invalid | 2 | an effect's name must be a non-empty string of at most 255 bytes, and {name} is not | `name the call after what it reaches, for example "model" or "search"` |
-| `effect.nested` | invalid | 2 | effect {name} was called inside the function of another effect | `call ctx.effect once for the whole outside call, or one after the other` |
+| `effect.nested` | invalid | 2 | effect {name} cannot start: a call of that name is still running, or that name already ran beside another call in this invocation | `give each call that runs beside another, or inside another call's function, a name of its own` |
 | `effect.not_recorded` | unavailable | 7 | the controller did not keep the result of effect {name}: {reason} | `the invocation runs again; give the outside service ctx.stable_id() as an idempotency key` |
 | `effect.outside_invocation` | invalid | 2 | effect {name} was called through a context whose invocation has already returned | `call ctx.effect from run or compensate, before it returns` |
 | `effect.refused` | invalid | 2 | the controller keeps no result of {bytes} bytes for input {offset}: it is over the size cap, past the input log's last input, or one result too many for that input | `keep a reference to the result rather than the result, or raise FLEZHA_EFFECT_MAX_BYTES` |

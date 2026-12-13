@@ -15,9 +15,11 @@ use crate::{
 /// with its encoded result, or [`flz_core_effect_release`] when it raised.
 /// [`FLZ_EFFECT_UNRECORDED`]: the invocation took no input-log offset, so the
 /// host runs the function, returns its result and answers
-/// [`flz_core_effect_release`]. [`FLZ_ERR`]: `effect.bad_name`,
-/// `effect.nested` while the item's function is still running, or
-/// `effect.outside_invocation` for a token that is not outstanding.
+/// [`flz_core_effect_release`]. Calls of one item may run side by side; a name
+/// that ran beside another call is used once per invocation, so a re-run gives
+/// every call the same identity. [`FLZ_ERR`]: `effect.bad_name`,
+/// `effect.nested` for a name still running or one that ran beside another
+/// call, or `effect.outside_invocation` for a token that is not outstanding.
 ///
 /// # Safety
 /// `ctx` must be live; `name` NUL-terminated; `out`/`out_len` writable.
@@ -41,11 +43,7 @@ pub unsafe extern "C" fn flz_core_effect_begin(
     let Some(mut outstanding) = ctx.outstanding.get_mut(&token) else {
         return ctx.fail(Error::Refused(effect_result::outside_invocation(name)));
     };
-    if outstanding
-        .effects
-        .iter()
-        .any(|(running, _)| *running == item)
-    {
+    if !outstanding.admit_effect(item, name) {
         return ctx.fail(Error::Refused(effect_result::nested(name)));
     }
     let Some((offset, phase, attempt)) = outstanding.activation.invocation(item as usize) else {
@@ -84,29 +82,31 @@ pub unsafe extern "C" fn flz_core_effect_begin(
 /// kept first for this call, which the host decodes and returns instead; free
 /// it with [`flz_core_buf_free`]. [`FLZ_ERR`]: `effect.too_large`,
 /// `effect.not_recorded`, or `effect.outside_invocation` for an item with no
-/// effect begun.
+/// call of `name` begun in `item`.
 ///
 /// # Safety
-/// `ctx` must be live; `payload`/`payload_len` readable (`payload` may be null
-/// when `payload_len` is 0); `out`/`out_len` writable.
+/// `ctx` must be live; `name` NUL-terminated; `payload`/`payload_len` readable
+/// (`payload` may be null when `payload_len` is 0); `out`/`out_len` writable.
 #[no_mangle]
 pub unsafe extern "C" fn flz_core_effect_end(
     ctx: *mut FlzContext,
     token: u64,
     item: u32,
+    name: *const c_char,
     payload: *const u8,
     payload_len: usize,
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
     live!(ctx);
+    let name = CStr::from_ptr(name).to_string_lossy();
     let taken = ctx.outstanding.get_mut(&token).and_then(|mut outstanding| {
-        let running = outstanding.take_effect(item)?;
+        let running = outstanding.take_effect(item, &name)?;
         Some((running, outstanding.activation.cell_identity().to_vec()))
     });
     let Some((running, cell)) = taken else {
         return ctx.fail(Error::Refused(flz_core::effect_result::outside_invocation(
-            "",
+            &name,
         )));
     };
     let payload = if payload_len == 0 {
@@ -128,21 +128,24 @@ pub unsafe extern "C" fn flz_core_effect_end(
     }
 }
 
-/// End an effect begun in `item` without keeping anything: its function raised,
-/// or the begin answered [`FLZ_EFFECT_UNRECORDED`]. A token or item with no
-/// effect begun is a no-op, so a host may answer it from a `finally`.
+/// End the call of `name` begun in `item` without keeping anything: its
+/// function raised, or the begin answered [`FLZ_EFFECT_UNRECORDED`]. A token,
+/// item or name with no call begun is a no-op, so a host may answer it from a
+/// `finally`.
 ///
 /// # Safety
-/// `ctx` must be live.
+/// `ctx` must be live; `name` NUL-terminated.
 #[no_mangle]
 pub unsafe extern "C" fn flz_core_effect_release(
     ctx: *mut FlzContext,
     token: u64,
     item: u32,
+    name: *const c_char,
 ) -> i32 {
     live!(ctx);
+    let name = CStr::from_ptr(name).to_string_lossy();
     if let Some(mut outstanding) = ctx.outstanding.get_mut(&token) {
-        outstanding.take_effect(item);
+        outstanding.take_effect(item, &name);
     }
     FLZ_OK
 }

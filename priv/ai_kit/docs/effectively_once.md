@@ -25,7 +25,7 @@ runs in flow declares it when it needs it.
    1. [Call `ctx.effect`](#call-ctx-effect)
    2. [Which call gets which result](#which-call-gets-which-result)
    3. [At least once at the edge](#at-least-once-at-the-edge)
-   4. [One call at a time](#one-call-at-a-time)
+   4. [Calls side by side](#calls-side-by-side)
    5. [Where nothing is kept](#where-nothing-is-kept)
    6. [Refusals of an effect](#refusals-of-an-effect)
    7. [Limits of an effect](#limits-of-an-effect)
@@ -521,17 +521,35 @@ of the same invocation derives again, so the service can drop the repeat.
 A result over `FLEZHA_EFFECT_MAX_BYTES` (4 MiB unless set) is refused rather
 than kept. Keep a reference to a large result (a URL, an object key) instead.
 
-### One call at a time
+### Calls side by side
 
-An invocation makes one `ctx.effect` call at a time. A call started while
-another of the same invocation is still running (from `fn` itself, a thread,
-`Promise.all` or `asyncio.gather`) is refused with `effect.nested`. Make the
-calls one after the other, or wrap the concurrent work in one call:
+Calls of one invocation may run side by side, started with the language's own
+concurrency: a `CompletableFuture` in Java, `Promise.all` in Node, threads or
+`asyncio.gather` in Python, threads in Ruby, goroutines in Go, a `Task` in
+Elixir. A Rust context is not shared across threads, so `ctx.effects` runs a
+list of calls side by side. PHP runs calls one after the other.
 
 ```python
-# both searches run together, and their pair is kept as one result
-pair = ctx.effect("search", lambda: search_both("EURUSD", "GBPUSD"))
+# pricing and risk run side by side, and each result is kept on its own
+price, risk = await asyncio.gather(
+    ctx.effect("pricing", ask_pricing),
+    ctx.effect("risk", ask_risk),
+)
 ```
+
+Each result is kept when its own function returns, so a crash while `risk` is
+still running leaves `pricing` kept: the re-run reads it and calls `risk`
+again.
+
+A call that runs beside another has a name used once in the invocation, which
+is what gives each call the same result on a re-run, whatever order the calls
+start or finish in. A call is refused with `effect.nested` when a call of its
+name is still running, or when its name already ran beside another call. A
+call made inside another call's function runs beside it too. Name the calls of
+a loop apart (`"enrich-1"`, `"enrich-2"`).
+
+Wait for every call before the tasklet returns: a call still running then is
+not kept.
 
 ### Where nothing is kept
 
@@ -556,7 +574,7 @@ that sleeps, and a durable steps relay's message-fed passes.
 | Code | When |
 | --- | --- |
 | `effect.bad_name` | the name is empty or longer than 255 bytes |
-| `effect.nested` | another call of the invocation is still running, `fn` itself included |
+| `effect.nested` | a call of the same name is still running, or the name already ran beside another call |
 | `effect.outside_invocation` | the context is used after its invocation returned |
 | `effect.too_large` | the encoded result is over `FLEZHA_EFFECT_MAX_BYTES` |
 | `effect.not_recorded` | the controller did not confirm it kept the result in time |

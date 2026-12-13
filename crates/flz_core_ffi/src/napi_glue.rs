@@ -537,23 +537,26 @@ pub fn effect_end<'a>(
     env: &'a Env,
     token: BigInt,
     item: u32,
+    name: String,
     payload: Buffer,
 ) -> Result<Object<'a>> {
     let token = from_big("token", &token)?;
+    let name = veneer::c_string("effect name", &name)?;
     let payload = payload.to_vec();
     off_loop_building(
         env,
         context()?,
-        move |ctx| Ok(veneer::effect_end(ctx, token, item, &payload)?),
+        move |ctx| Ok(veneer::effect_end(ctx, token, item, &name, &payload)?),
         |_, first| Ok(first.map(Buffer::from)),
     )
 }
 
 /// End a begun effect without keeping anything. Synchronous.
 #[napi]
-pub fn effect_release(token: BigInt, item: u32) -> Result<()> {
+pub fn effect_release(token: BigInt, item: u32, name: String) -> Result<()> {
     let ctx = context()?;
-    veneer::effect_release(ctx, from_big("token", &token)?, item);
+    let name = veneer::c_string("effect name", &name)?;
+    veneer::effect_release(ctx, from_big("token", &token)?, item, &name);
     Ok(())
 }
 

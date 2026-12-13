@@ -530,6 +530,7 @@ pub fn effect_end(
     ctx: CtxPtr,
     token: u64,
     item: u32,
+    name: &CStr,
     payload: &[u8],
 ) -> Result<Option<Vec<u8>>, Refusal> {
     let (status, first) = with_buffer(
@@ -539,6 +540,7 @@ pub fn effect_end(
                 ctx.get(),
                 token,
                 item,
+                name.as_ptr(),
                 payload.as_ptr(),
                 payload.len(),
                 out,
@@ -555,8 +557,8 @@ pub fn effect_end(
 }
 
 /// End a begun effect without keeping anything.
-pub fn effect_release(ctx: CtxPtr, token: u64, item: u32) {
-    unsafe { crate::flz_core_effect_release(ctx.get(), token, item) };
+pub fn effect_release(ctx: CtxPtr, token: u64, item: u32, name: &CStr) {
+    unsafe { crate::flz_core_effect_release(ctx.get(), token, item, name.as_ptr()) };
 }
 
 /// Read a spawn handle, waiting up to `timeout_ms`: `None` while pending,

@@ -501,11 +501,13 @@ pub extern "system" fn Java_com_flezha_sdk_native_1_FlzCore_effectEnd<'l>(
     ctx: jlong,
     token: jlong,
     item: jint,
+    name: JString,
     payload: JByteArray,
 ) -> JByteArray<'l> {
     env.with_env(|env| {
+        let name = c_string(env, "effect name", &name)?;
         let bytes = bytes_of(env, "effect result", &payload)?;
-        let first = veneer::effect_end(ctx_of(ctx), token as u64, item as u32, &bytes)?;
+        let first = veneer::effect_end(ctx_of(ctx), token as u64, item as u32, &name, &bytes)?;
         bytes_answer(env, "result", first)
     })
     .resolve::<Throw>()
@@ -514,13 +516,19 @@ pub extern "system" fn Java_com_flezha_sdk_native_1_FlzCore_effectEnd<'l>(
 /// End a begun effect without keeping anything.
 #[no_mangle]
 pub extern "system" fn Java_com_flezha_sdk_native_1_FlzCore_effectRelease(
-    _env: EnvUnowned,
+    mut env: EnvUnowned,
     _class: JClass,
     ctx: jlong,
     token: jlong,
     item: jint,
+    name: JString,
 ) {
-    veneer::effect_release(ctx_of(ctx), token as u64, item as u32);
+    env.with_env(|env| {
+        let name = c_string(env, "effect name", &name)?;
+        veneer::effect_release(ctx_of(ctx), token as u64, item as u32, &name);
+        Ok(())
+    })
+    .resolve::<Throw>()
 }
 
 /// Read a spawn handle, waiting up to `timeoutMs`: `null` while pending,

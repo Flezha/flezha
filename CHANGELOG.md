@@ -4,6 +4,13 @@
 
 ### Changed
 
+- `ctx.effect` calls of one invocation may run side by side, through each language's own
+  concurrency (a `CompletableFuture`, `Promise.all`, `asyncio.gather`, threads, goroutines, an
+  Elixir `Task`); Rust adds `ctx.effects` for a list of calls, and PHP runs them one after the
+  other. Each result is kept when its function returns. A call is refused with
+  `effect.nested` when a call of its name is still running, or when its name already ran
+  beside another call ([recorded effects](docs/public/topics/core/effectively_once.md#calls-side-by-side)).
+- The C ABI's `flz_core_effect_end` and `flz_core_effect_release` take the call's name.
 - The QUIC transport is stable: it no longer carries a maturity label, and neither the
   controller nor a runner announces it at start.
 - A runner checks the controller's certificate against the name or address it dialled, where

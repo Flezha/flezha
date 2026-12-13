@@ -1,7 +1,8 @@
 //! `ctx.effect` through the C ABI: a begun call runs and is kept once the
 //! controller answers, a result the controller kept first wins, results the
 //! bind ships are served without running, an invocation with no input-log
-//! offset records nothing, and the refusals name their rule.
+//! offset records nothing, calls of one item run side by side, and the
+//! refusals name their rule.
 //!
 //! The scenario runs in a child process of this test binary, because the
 //! runner and the engine are process-global.
@@ -55,6 +56,7 @@ fn scenario() {
     let sent = a_run_is_kept_once_the_controller_answers(ctx, &controller, act.token);
     a_result_kept_first_wins(ctx, &controller, act.token);
     an_ordinal_counts_earlier_calls_of_a_name(ctx, act.token);
+    calls_run_side_by_side_under_names_used_once(ctx, act.token);
     complete(ctx, &act);
 
     a_shipped_result_is_served_without_running(ctx, &controller, &stream, &sent);
@@ -65,6 +67,24 @@ fn scenario() {
 fn begin(ctx: *mut FlzContext, token: u64, item: u32, name: &str) -> Result<EffectStart, Refusal> {
     let name = CString::new(name).expect("no NUL byte");
     veneer::effect_begin(CtxPtr::of(ctx), token, item, &name)
+}
+
+fn end(ctx: usize, token: u64, item: u32, name: &str, payload: &[u8]) -> EndAnswer {
+    let name = CString::new(name).expect("no NUL byte");
+    veneer::effect_end(
+        CtxPtr::of(ctx as *mut FlzContext),
+        token,
+        item,
+        &name,
+        payload,
+    )
+}
+
+type EndAnswer = Result<Option<Vec<u8>>, Refusal>;
+
+fn release(ctx: *mut FlzContext, token: u64, item: u32, name: &str) {
+    let name = CString::new(name).expect("no NUL byte");
+    veneer::effect_release(CtxPtr::of(ctx), token, item, &name);
 }
 
 fn code_of(refusal: Refusal) -> String {
@@ -143,29 +163,16 @@ fn the_refusals_name_their_rule(ctx: *mut FlzContext, token: u64) {
     );
 }
 
-/// Result #0: item 0 (offset 4) runs, a nested call is refused, and the end
-/// waits for the controller's ack.
+/// Result #0: item 0 (offset 4) runs, and the end waits for the controller's
+/// ack.
 fn a_run_is_kept_once_the_controller_answers(
     ctx: *mut FlzContext,
     controller: &Controller,
     token: u64,
 ) -> EffectResult {
     assert_eq!(begin(ctx, token, 0, "model").unwrap(), EffectStart::Run);
-    assert_eq!(
-        code_of(begin(ctx, token, 0, "tool").unwrap_err()),
-        "effect.nested",
-        "a call inside a running function"
-    );
-
     let context = ctx as usize;
-    let ending = std::thread::spawn(move || {
-        veneer::effect_end(
-            CtxPtr::of(context as *mut FlzContext),
-            token,
-            0,
-            b"answer-4",
-        )
-    });
+    let ending = std::thread::spawn(move || end(context, token, 0, "model", b"answer-4"));
     let (reference_id, sent) = nth_result(controller, 0);
     assert_eq!(
         (
@@ -194,9 +201,7 @@ fn a_run_is_kept_once_the_controller_answers(
 fn a_result_kept_first_wins(ctx: *mut FlzContext, controller: &Controller, token: u64) {
     assert_eq!(begin(ctx, token, 1, "model").unwrap(), EffectStart::Run);
     let context = ctx as usize;
-    let ending = std::thread::spawn(move || {
-        veneer::effect_end(CtxPtr::of(context as *mut FlzContext), token, 1, b"second")
-    });
+    let ending = std::thread::spawn(move || end(context, token, 1, "model", b"second"));
     let (reference_id, sent) = nth_result(controller, 1);
     assert_eq!(sent.offset, 5);
     controller.send(
@@ -214,13 +219,42 @@ fn a_result_kept_first_wins(ctx: *mut FlzContext, controller: &Controller, token
 /// release after a failed function keeps nothing.
 fn an_ordinal_counts_earlier_calls_of_a_name(ctx: *mut FlzContext, token: u64) {
     assert_eq!(begin(ctx, token, 0, "model").unwrap(), EffectStart::Run);
-    veneer::effect_release(CtxPtr::of(ctx), token, 0);
+    release(ctx, token, 0, "model");
     assert_eq!(
         begin(ctx, token, 0, "model").unwrap(),
         EffectStart::Run,
         "a released call leaves the item free"
     );
-    veneer::effect_release(CtxPtr::of(ctx), token, 0);
+    release(ctx, token, 0, "model");
+}
+
+/// Two names run at once in item 0; a name still running, and a name that ran
+/// beside another, is refused; end and release find a call by its name.
+fn calls_run_side_by_side_under_names_used_once(ctx: *mut FlzContext, token: u64) {
+    assert_eq!(begin(ctx, token, 0, "search").unwrap(), EffectStart::Run);
+    assert_eq!(begin(ctx, token, 0, "tool").unwrap(), EffectStart::Run);
+    let nested = |name| code_of(begin(ctx, token, 0, name).unwrap_err());
+    assert_eq!(nested("search"), "effect.nested", "a name still running");
+    assert_eq!(
+        code_of(end(ctx as usize, token, 0, "absent", b"x").unwrap_err()),
+        "effect.outside_invocation",
+        "an end names a call that is not running"
+    );
+    release(ctx, token, 0, "tool");
+    assert_eq!(
+        nested("tool"),
+        "effect.nested",
+        "a name that ran beside another"
+    );
+    assert_eq!(
+        nested("search"),
+        "effect.nested",
+        "the release left it running"
+    );
+    release(ctx, token, 0, "search");
+    assert_eq!(nested("search"), "effect.nested", "it ran beside another");
+    assert_eq!(begin(ctx, token, 0, "other").unwrap(), EffectStart::Run);
+    release(ctx, token, 0, "other");
 }
 
 /// A bind's shipped result for offset 6 is served to the call that names it,
@@ -261,7 +295,7 @@ fn a_shipped_result_is_served_without_running(
         EffectStart::Run,
         "the second call of the name is another identity"
     );
-    veneer::effect_release(CtxPtr::of(ctx), act.token, 0);
+    release(ctx, act.token, 0, "model");
     complete(ctx, &act);
 }
 
@@ -275,9 +309,7 @@ fn a_refused_keep_is_not_recorded(
     assert_eq!(begin(ctx, act.token, 0, "model").unwrap(), EffectStart::Run);
     let token = act.token;
     let context = ctx as usize;
-    let ending = std::thread::spawn(move || {
-        veneer::effect_end(CtxPtr::of(context as *mut FlzContext), token, 0, b"r")
-    });
+    let ending = std::thread::spawn(move || end(context, token, 0, "model", b"r"));
     let (reference_id, _) = nth_result(controller, 2);
     let refusal = FlezhaError::new("authz.no_role_binding", Default::default());
     controller.send(
@@ -307,7 +339,7 @@ fn no_offset_records_nothing(
         begin(ctx, act.token, 0, "model").unwrap(),
         EffectStart::Unrecorded
     );
-    veneer::effect_release(CtxPtr::of(ctx), act.token, 0);
+    release(ctx, act.token, 0, "model");
     complete(ctx, &act);
     let sent = controller.await_frame("the frames so far", |captured| {
         Some(

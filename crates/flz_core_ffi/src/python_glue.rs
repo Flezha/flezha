@@ -602,16 +602,19 @@ impl Core {
         py: Python<'py>,
         token: u64,
         item: u32,
+        name: &str,
         payload: Vec<u8>,
     ) -> PyResult<Option<Bound<'py, PyBytes>>> {
         let ctx = self.ptr()?;
-        let first = py.detach(move || veneer::effect_end(ctx, token, item, &payload))?;
+        let name = veneer::c_string("effect name", name)?;
+        let first = py.detach(move || veneer::effect_end(ctx, token, item, &name, &payload))?;
         Ok(first.map(|first| PyBytes::new(py, &first)))
     }
 
     /// End a begun effect without keeping anything. Never waits.
-    fn effect_release(&self, token: u64, item: u32) -> PyResult<()> {
-        veneer::effect_release(self.ptr()?, token, item);
+    fn effect_release(&self, token: u64, item: u32, name: &str) -> PyResult<()> {
+        let name = veneer::c_string("effect name", name)?;
+        veneer::effect_release(self.ptr()?, token, item, &name);
         Ok(())
     }
 
