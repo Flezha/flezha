@@ -654,19 +654,22 @@ defmodule FlezhaTest.System.StepsControlFlowE2ETest do
 
       await_status(namespace, relay_id, "error", 30_000)
 
-      # Forward output of the three completed tasklets, then their undo — the
-      # branches in reverse of whichever committed first, the shared root last.
-      delivered = collector |> await_outputs(6, relay_id) |> Enum.map(&elem(&1, 0))
-      {branches, [root]} = delivered |> Enum.drop(3) |> Enum.split(2)
-
-      assert Enum.sort(branches) == ["b:undo-b", "undo-c"] and root == "a:undo-a",
-             "descendants before ancestors: #{inspect(delivered)}"
-
       {:ok, entries} = TaskJournal.read(relay_id)
       committed = for %{type: :task_committed, task_idx: idx} <- entries, do: idx
 
-      assert hd(committed) == 0 and Enum.sort(committed) == [0, 1, 2],
+      assert hd(committed) == 0 and Enum.sort(committed) -- [2] == [0, 1],
              "the failing leaf never commits: #{inspect(committed)}"
+
+      # The sibling leaf races the failing one: committed first, its forward
+      # output is released; still running when the failure lands, it is
+      # withheld. Either way it is undone with its branch, and both branches
+      # unwind before the root they share.
+      forwards = if 2 in committed, do: 3, else: 2
+      delivered = collector |> await_outputs(forwards + 3, relay_id) |> Enum.map(&elem(&1, 0))
+      {branches, [root]} = delivered |> Enum.drop(forwards) |> Enum.split(2)
+
+      assert Enum.sort(branches) == ["b:undo-b", "undo-c"] and root == "a:undo-a",
+             "descendants before ancestors: #{inspect(delivered)}"
 
       compensated = for %{type: :compensated, task_idx: idx} <- entries, do: idx
       assert Enum.sort(compensated) == [0, 1, 2]
