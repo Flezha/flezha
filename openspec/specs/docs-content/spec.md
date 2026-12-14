@@ -379,11 +379,11 @@ same services.
 The README and `docs/public/getting_started/what_is_flezha.md` SHALL open, before the
 clustering statement and before the first code block, with the line
 "Scalable · Low latency · Self-hosted · Open source", the headline "Turn live data into safe
-actions." and the paragraph "Flezha is a distributed event-to-action runtime. Each event updates
-the state of its customer, device or order, and when something matters, Flezha acts, once, even
-through crashes. Add machines to scale; answers stay fast because state is kept close to your
-code.", word for word on both. The word "once" in that paragraph SHALL link to the "Recorded
-effects" section of `docs/public/topics/core/effectively_once.md`. The `description` in
+actions." and the paragraph "Flezha is a distributed event-to-action runtime for any work that
+reacts to streams of events and keeps state: orders, real-time data feeds, user sessions, AI
+agents. You write the logic in your language, on one box or a whole cluster; placement, retries
+and crash recovery are its job.", word for word on both, naming no programming language. The
+`description` in
 `mix.exs` SHALL be the headline followed by the paragraph's first sentence. The statement SHALL
 name no other product.
 
@@ -391,11 +391,6 @@ name no other product.
 
 - **WHEN** a reader opens the README and `what_is_flezha.md`
 - **THEN** both SHALL show the same line, headline and paragraph before the clustering statement, and the old tagline "A durable runtime for streams, workflows and agents" SHALL appear on neither
-
-#### Scenario: "Once" is bounded by a link
-
-- **WHEN** a reader follows "once" in the opening paragraph
-- **THEN** it SHALL land on the "Recorded effects" section of `effectively_once.md`
 
 #### Scenario: The assistant copies follow
 

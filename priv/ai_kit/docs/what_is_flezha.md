@@ -4,11 +4,10 @@
 
 **Turn live data into safe actions.**
 
-Flezha is a distributed event-to-action runtime. Each event updates the state
-of its customer, device or order, and when something matters, Flezha acts,
-[once](../topics/core/effectively_once.md#recorded-effects), even through
-crashes. Add machines to scale; answers stay fast because state is kept close
-to your code.
+Flezha is a distributed event-to-action runtime for any work that reacts to
+streams of events and keeps state: orders, real-time data feeds, user sessions,
+AI agents. You write the logic in your language, on one box or a whole cluster;
+placement, retries and crash recovery are its job.
 
 Flezha runs many small, independent pieces of work in parallel, on one machine
 or across many. Each piece is a **relay**, running code you write. A relay is a
