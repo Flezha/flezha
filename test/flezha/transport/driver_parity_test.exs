@@ -154,14 +154,18 @@ defmodule Flezha.Transport.DriverParityTest do
       assert_receive {:flz_data, 0, "p-down", "down", %{}}, 5_000
     end
 
-    test "metadata atoms go out as strings, any other type is refused", _ctx do
+    test "metadata atoms and numbers go out as strings, other entries are left out", _ctx do
       {_server, path} = start_server()
       {_client, server_handle} = connect(path)
+      metadata = %{"k" => "v", "n" => 1, "bad" => {:x}, {:y} => "bad", channel: :trades}
 
-      :ok = Native.send_frame(server_handle, "p-atom", "x", %{"k" => "v", channel: :trades})
-      assert_receive {:flz_data, 0, "p-atom", "x", %{"k" => "v", "channel" => "trades"}}, 5_000
+      assert :ok = Native.send_frame(server_handle, "p-meta", "x", metadata)
 
-      assert {:error, :bad_metadata} = Native.send_frame(server_handle, "p-bad", "x", %{"n" => 1})
+      assert_receive {:flz_data, 0, "p-meta", "x",
+                      %{"k" => "v", "channel" => "trades", "n" => "1"} = received},
+                     5_000
+
+      assert map_size(received) == 3
     end
 
     test "the driver self-report carries what this driver did", _ctx do

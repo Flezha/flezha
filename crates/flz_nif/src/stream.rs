@@ -16,9 +16,7 @@ fn send_frame<'a>(
     message: rustler::Binary<'a>,
     metadata: Term<'a>,
 ) -> NifResult<Term<'a>> {
-    let Some(metadata) = decode_metadata(metadata) else {
-        return Ok((atoms::error(), atoms::bad_metadata()).encode(env));
-    };
+    let metadata = decode_metadata(metadata);
 
     // The gate weighs what this call is about to queue as well as what the
     // driver already holds, and it is raised HERE rather than on the driver
@@ -61,18 +59,25 @@ fn send_frame<'a>(
     })
 }
 
-/// Strings and atoms, keys and values alike; `None` for anything else, so a
-/// caller's atom key does not raise `badarg` inside the relay process.
-fn decode_metadata(term: Term) -> Option<HashMap<String, String>> {
+/// Strings, atoms and numbers become text; an entry with any other key or
+/// value is left out. Refusing the frame instead would fail the same journaled
+/// input on every re-forward, and raising would kill the relay that sent it.
+fn decode_metadata(term: Term) -> HashMap<String, String> {
     fn text(term: Term) -> Option<String> {
         if term.is_atom() {
             term.atom_to_string().ok()
+        } else if let Ok(n) = term.decode::<i64>() {
+            Some(n.to_string())
+        } else if let Ok(f) = term.decode::<f64>() {
+            Some(f.to_string())
         } else {
             term.decode().ok()
         }
     }
-    MapIterator::new(term)?
-        .map(|(key, value)| Some((text(key)?, text(value)?)))
+    MapIterator::new(term)
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| Some((text(key)?, text(value)?)))
         .collect()
 }
 
