@@ -170,13 +170,7 @@ defmodule Flezha.State.FsyncBatcher do
     count = MapSet.size(state.dirty_set)
 
     # A writer that did not confirm its sync stays dirty for the next drain.
-    still_dirty =
-      Enum.filter(state.dirty_set, fn cell_id ->
-        case WriterRegistry.lookup(cell_id) do
-          {:ok, pid} -> fsync(pid, mode) == :unreachable
-          :error -> false
-        end
-      end)
+    still_dirty = unsynced(state.dirty_set, mode)
 
     if count > 0 and state.replicas?, do: Replica.Sender.synced(state.dirty_set)
 
@@ -190,6 +184,25 @@ defmodule Flezha.State.FsyncBatcher do
     end
 
     %{state | dirty_set: MapSet.new(still_dirty)}
+  end
+
+  # The cells whose sync was not confirmed. A call-mode drain syncs its
+  # writers side by side: one stuck writer then costs the drain its own call
+  # limit once rather than once per writer queued behind it, which would
+  # outlast the caller's `fsync_batcher_call_ms`.
+  defp unsynced(cells, :cast), do: Enum.filter(cells, &unsynced?(&1, :cast))
+
+  defp unsynced(cells, :call) do
+    cells
+    |> Flezha.Parallel.map(&{&1, unsynced?(&1, :call)})
+    |> Enum.flat_map(fn {cell_id, unsynced?} -> if unsynced?, do: [cell_id], else: [] end)
+  end
+
+  defp unsynced?(cell_id, mode) do
+    case WriterRegistry.lookup(cell_id) do
+      {:ok, pid} -> fsync(pid, mode) == :unreachable
+      :error -> false
+    end
   end
 
   # A cast reports nothing, so a tick can never observe a failed sync; a

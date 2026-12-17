@@ -1,6 +1,7 @@
 defmodule Flezha.State.FsyncBatcherTest do
   # async: false: writes Application env; a shared on-disk root; the primary Logger.
   use FlezhaTest.Case, fixtures: [:tmp_app_data], async: false
+  use Mimic
 
   import ExUnit.CaptureLog
 
@@ -176,6 +177,24 @@ defmodule Flezha.State.FsyncBatcherTest do
 
       assert MapSet.member?(FsyncBatcher.dirty_set(batcher), pid),
              "a sync that never happened was dropped from the dirty set"
+    end
+
+    # fails when: a drain waits out each stuck writer in turn, so a few of them
+    # outlast the caller's `fsync_batcher_call_ms` and `flush_now` exits.
+    test "stuck writers cost a drain one writer's call limit, not one each" do
+      set_mimic_global()
+      cells = for i <- 1..6, do: TestHelpers.sample_cell_id("stuck_#{i}")
+      stub(WriterRegistry, :lookup, fn _cell_id -> {:ok, self()} end)
+
+      stub(WalWriter, :fsync, fn _pid ->
+        Process.sleep(1_100)
+        {:error, {:wal_writer_unavailable, :timeout}}
+      end)
+
+      {:ok, batcher} = GenServer.start_link(FsyncBatcher, interval_ms: 1000)
+      Enum.each(cells, &FsyncBatcher.mark_dirty(&1, batcher))
+
+      assert :ok = FsyncBatcher.flush_now(batcher)
     end
   end
 
