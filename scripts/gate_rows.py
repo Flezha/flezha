@@ -35,12 +35,18 @@ def noisy(row, out, err):
     a known progress line."""
     if not row.get("quiet"):
         return None
-    for line in out.splitlines():
-        if NOISE.search(line) and not UPDATE_NOTICE.search(line):
-            return line
+    found = noise(out)
+    if found:
+        return found[0]
     if not row.get("stderr_ok"):
         return next((line for line in err.splitlines() if not BENIGN.search(line)), None)
     return None
+
+
+def noise(out):
+    """The warning and log lines in `out`, the lines `noisy` judges."""
+    return [line for line in out.splitlines()
+            if NOISE.search(line) and not UPDATE_NOTICE.search(line)]
 
 
 # ---------------------------------------------------------------------------

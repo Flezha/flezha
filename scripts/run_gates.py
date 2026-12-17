@@ -7,6 +7,7 @@ gate_support.py. `--list` prints the rows and their commands without running
 them. scripts/test-full.sh is the full run.
 """
 
+import collections
 import concurrent.futures
 import contextlib
 import glob
@@ -24,7 +25,7 @@ import tempfile
 import threading
 import time
 
-from gate_rows import GATES, noisy
+from gate_rows import GATES, noise, noisy
 from gate_support import FINDING, NO_ANSWER, OK, TOOL_MISSING, self_test, self_test_verdict
 
 
@@ -105,7 +106,7 @@ def _stop(proc):
             return
 
 
-def run_gate(row, report, logs=None):
+def run_gate(row, report, logs=None, tally=None):
     """Run one declared gate and file its outcome under this contract.
 
     `report` is the three lists `run_gates` prints, and the only verdict: a gate
@@ -113,9 +114,11 @@ def run_gate(row, report, logs=None):
     Testing every tool before running any check is what let one absent formatter
     hide six unformatted languages. With `logs` the output goes to `<id>.log`
     (stderr also to `<id>.err`) there, and each verdict to `summary.txt`.
+    `tally` collects each row's (id, verdict, seconds, warnings) for the recap.
     """
     label = row["id"]
     started = time.monotonic()
+    warned = 0
     missing = [need for need in row.get("tools", ())
                if shutil.which(need.split(":", 1)[0]) is None]
     if missing:
@@ -124,28 +127,85 @@ def run_gate(row, report, logs=None):
             report["unavailable"].append(f"{label} — no {tool}: {hint}")
         verdict = ("NOT RUN", None, None)
     else:
-        print(f"==> {label}", flush=True)
+        print(_paint(f"==> {label}", "dim"), flush=True)
         try:
-            verdict = _judge(row, *_execute(row, logs))
+            status, out, err = _execute(row, logs)
         except OSError as exc:
             verdict = ("NO ANSWER", "errored", f"{label} — could not start: {exc}")
+        else:
+            verdict = _judge(row, status, out, err)
+            if verdict[1] and logs:
+                verdict = (*verdict[:2], f"{verdict[2]}\n      log: {logs}/{label}.log")
+            elif not verdict[1]:
+                warned = len(noise(out))
     word, bucket, entry = verdict
+    took = round(time.monotonic() - started)
+    line = f"{word} {label} ({took}s)"
+    shown = f"{_paint(word, word)} {label} ({took}s)"
+    if warned:
+        shown += _paint(f", {warned} warning{'s' if warned > 1 else ''} in its log", "warn")
     with _REPORTING:
         if bucket:
             report[bucket].append(entry)
-        _summarise(f"{word} {label} ({round(time.monotonic() - started)}s)", logs)
+        if tally is not None:
+            tally["done"].append((label, word, took, warned))
+            elapsed = _clock(time.monotonic() - tally["started"])
+            shown += _paint(f"  [{len(tally['done'])}/{tally['total']}, {elapsed}]", "dim")
+        _summarise(line, logs, shown)
 
 
 # Lanes running side by side file their verdicts one at a time.
 _REPORTING = threading.Lock()
 
 
-def _summarise(line, logs):
-    """Print a summary line, and file it in `summary.txt` under `logs`."""
-    print(line, flush=True)
+def _summarise(line, logs, shown=None):
+    """Print a summary line, or its `shown` form, and file it in `summary.txt` under `logs`."""
+    print(shown or line, flush=True)
     if logs:
         with open(os.path.join(logs, "summary.txt"), "a", encoding="utf-8") as fh:
             fh.write(line + "\n")
+
+
+# ANSI colours for the verdict words and the runner's own lines.
+_SHADES = {"PASS": "32", "NOISY": "1;31", "FAIL": "1;31", "NO ANSWER": "1;35",
+           "NOT RUN": "33", "warn": "33", "dim": "2"}
+
+
+def _paint(text, shade):
+    """`text` in its colour when stdout is a terminal and NO_COLOR is unset."""
+    if not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
+        return text
+    return f"\x1b[{_SHADES[shade]}m{text}\x1b[0m"
+
+
+def _clock(seconds):
+    """`seconds` as `42s` or `11m03s`."""
+    seconds = round(seconds)
+    return f"{seconds // 60}m{seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
+
+
+def _recap(tally, durations, logs):
+    """The slowest rows against their last recorded run, the green rows whose
+    log holds warnings, and how many rows ended on each verdict."""
+    done = tally["done"]
+    if len(done) > 1:
+        print("\nslowest, with the change since the last recorded run:")
+        for label, _, took, _ in sorted(done, key=lambda d: -d[2])[:10]:
+            before = durations.get(label)
+            change = "" if before is None else f"{took - before:+d}s"
+            print(f"  {label:<36} {_clock(took):>7}  {change}")
+    warned = [(label, count) for label, _, _, count in done if count]
+    if warned:
+        print("\n" + _paint("green, with warnings in the log (they fail nothing):", "warn"))
+        for label, count in warned:
+            print(f"  {label:<36} {count:>4}  " + (f"{logs}/{label}.log" if logs else ""))
+    counts = collections.Counter(word for _, word, _, _ in done)
+    words = ", ".join(_paint(f"{counts[word]} {word}", word)
+                      for word in ("PASS", "NOISY", "FAIL", "NO ANSWER", "NOT RUN")
+                      if counts[word])
+    busy = _clock(sum(took for _, _, took, _ in done))
+    print(f"\n{len(done)} gates: {words}; {busy} of gate time, "
+          f"{_clock(time.monotonic() - tally['started'])} of wall time")
 
 
 def recorded(logs):
@@ -254,15 +314,17 @@ def run_gates(rows, logs=None, jobs=1, wall=None):
     if logs:
         os.makedirs(logs, exist_ok=True)
     report = {"unavailable": [], "failed": [], "errored": []}
+    durations = recorded(logs)
+    tally = {"total": len(rows), "started": started, "done": []}
     if jobs <= 1:
         for row in rows:
-            run_gate(row, report, logs)
+            run_gate(row, report, logs, tally)
     else:
-        first, units = plan(rows, recorded(logs))
+        first, units = plan(rows, durations)
         for row in first:
-            run_gate(row, report, logs)
+            run_gate(row, report, logs, tally)
         with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-            for done in [pool.submit(lambda unit=unit: [run_gate(row, report, logs)
+            for done in [pool.submit(lambda unit=unit: [run_gate(row, report, logs, tally)
                                                         for row in unit]) for unit in units]:
                 done.result()
     took = time.monotonic() - started
@@ -271,19 +333,20 @@ def run_gates(rows, logs=None, jobs=1, wall=None):
     _summarise(line, logs)
     if over:
         report["failed"].append(line)
+    _recap(tally, durations, logs)
 
     status = OK
-    for key, code, heading in (
-            ("unavailable", TOOL_MISSING, "NOT RUN — the tool is not installed here:"),
-            ("failed", FINDING, "FAILED — its output says why:"),
-            ("errored", NO_ANSWER, "NO ANSWER — the gate ran and did not complete:")):
+    for key, code, shade, heading in (
+            ("unavailable", TOOL_MISSING, "NOT RUN", "NOT RUN — the tool is not installed here:"),
+            ("failed", FINDING, "FAIL", "FAILED — its output says why:"),
+            ("errored", NO_ANSWER, "NO ANSWER", "NO ANSWER — the gate ran and did not complete:")):
         if report[key]:
-            print(f"\n{heading}")
+            print("\n" + _paint(heading, shade))
             for line in report[key]:
                 print(f"  {line}")
             status = code
     if status == OK:
-        print(f"\nevery gate ran and had nothing to report ({len(rows)} gates)")
+        print("\n" + _paint(f"every gate ran and had nothing to report ({len(rows)} gates)", "PASS"))
     return status
 
 
