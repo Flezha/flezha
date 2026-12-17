@@ -16,7 +16,7 @@ defmodule Flezha.Schedule.HubTakeoverTest do
   alias FlezhaTest.Helper.ScheduleTestHelper, as: Helper
 
   # Enough names that consistent hashing puts some on the peer.
-  @names ~w(sa sb sc sd se sf)
+  @names ~w(sa sb sc sd se sf sg sh si sj sk sl)
 
   setup do
     Helper.isolated_store_setup()

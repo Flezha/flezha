@@ -142,6 +142,9 @@ defmodule Flezha.Cluster.Orchestrator do
         false ->
           # Retry with jittered, exponentially-growing backoff.
           schedule_reconnect(node, retries + 1)
+
+        :ignored ->
+          Logger.warning("[cluster] reconnect to #{inspect(node)} ignored (distribution down)")
       end
     end
 
