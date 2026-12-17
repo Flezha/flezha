@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use rustler::types::map::MapIterator;
 use rustler::{Encoder, Env, LocalPid, NifResult, Term};
 
 use crate::atoms;
@@ -13,8 +14,12 @@ fn send_frame<'a>(
     stream: StreamHandleArc,
     payload_id: String,
     message: rustler::Binary<'a>,
-    metadata: HashMap<String, String>,
+    metadata: Term<'a>,
 ) -> NifResult<Term<'a>> {
+    let Some(metadata) = decode_metadata(metadata) else {
+        return Ok((atoms::error(), atoms::bad_metadata()).encode(env));
+    };
+
     // The gate weighs what this call is about to queue as well as what the
     // driver already holds, and it is raised HERE rather than on the driver
     // thread. The bit lives on the far side of an unbounded command channel,
@@ -54,6 +59,21 @@ fn send_frame<'a>(
         }
         Ok(()) => atoms::ok().encode(env),
     })
+}
+
+/// Strings and atoms, keys and values alike; `None` for anything else, so a
+/// caller's atom key does not raise `badarg` inside the relay process.
+fn decode_metadata(term: Term) -> Option<HashMap<String, String>> {
+    fn text(term: Term) -> Option<String> {
+        if term.is_atom() {
+            term.atom_to_string().ok()
+        } else {
+            term.decode().ok()
+        }
+    }
+    MapIterator::new(term)?
+        .map(|(key, value)| Some((text(key)?, text(value)?)))
+        .collect()
 }
 
 /// Enable active mode: the driver delivers incoming frames as Erlang messages.

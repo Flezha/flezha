@@ -4,6 +4,7 @@ rustler::atoms! {
     send_buffer_full,
     closed,
     driver_gone,
+    bad_metadata,
 
     // Messages sent to Elixir processes
     flz_data,
