@@ -325,6 +325,12 @@ authority, and each pod gets a certificate naming its IP when it starts.
 - **The background copy can be a little behind.** A relay at `durable: local` that moves
   after its controller is lost, rather than stopped, is restored from the last copy shipped.
   `durable: remote` closes that gap at the cost of a wait per acknowledgement.
+- **Replicas keep a second live copy.** Set `FLEZHA_STATE_REPLICAS=1` on every controller
+  to keep each relay's state on a second controller as well, so a controller that dies
+  with its disk loses only what its replica had not yet received, with or without a
+  durability backend. Each controller then writes its own relays' state and other
+  controllers' copies, so plan disk space for about twice the state
+  ([Durability and delivery](../core/durability.md#keeping-a-copy-on-another-controller-replicas)).
 - **Give the stop its time.** An orchestrator grace period shorter than the shutdown timeout
   kills the controller in the middle of the hand-over.
 - **Bringing a stopped controller back into a running cluster** is not covered by this page.

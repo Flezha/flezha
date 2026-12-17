@@ -62,14 +62,14 @@ the chapter take one part each:
   (a WebSocket, a file, Kafka, Postgres, HTTP) are plugins, and they run on the
   controller.
 
-A cell's durable state lives on one controller node. It is not copied to the
-other nodes of a cluster as it is written. When a relay moves to another
-node, its state moves with it. Losing a controller together with its disk is
-covered by the opt-in
-[remote durability tier](kernel.md#the-remote-tier), which ships
-copies of the durable files to a remote backend and restores from them on a
-fresh node. Without a backend (`FLEZHA_DURABILITY_BACKEND=none`, the default)
-the local disk is the only copy.
+A cell's durable state lives on one controller node. By default it is not
+copied to the other nodes of a cluster as it is written. When a relay moves to
+another node, its state moves with it. Losing a controller together with its
+disk is covered by two opt-ins: replicas (`FLEZHA_STATE_REPLICAS=1`), which
+keep a live copy of each relay's state on the controller it would move to, and
+the [remote durability tier](kernel.md#the-remote-tier), which ships copies of
+the durable files to a remote backend and restores from them on a fresh node.
+With neither on, the local disk is the only copy.
 
 ## How work is contained
 
@@ -423,7 +423,7 @@ Each risk on the left is closed by one mechanism on the right.
 | A superseded runner rewrites the log | The single-owner write path: the log refuses a superseded session |
 | `/healthz` is green while no data moves | Liveness checks on fed cells, intent mismatch, and stamped sensor freshness |
 | A late input arrives after its window was computed | Late-input correction: rewind, replay in event-time order, raise the epoch |
-| A controller dies with its disk | The remote durability tier, when a backend is configured |
+| A controller dies with its disk | Replicas, when on, and the remote durability tier, when a backend is configured |
 | A partition member is sent a key it does not own | The key-group check: the first such frame is parked, never folded into state |
 
 In the default at-least-once mode, an output can leave before its state is on
@@ -434,8 +434,9 @@ costs in practice is in
 
 ## Limits and gotchas
 
-- **State is kept on one controller node.** A second controller is capacity,
-  not a backup; only the remote durability tier survives the loss of a disk.
+- **State is kept on one controller node by default.** A second controller with
+  replicas off is capacity, not a backup; replicas or the remote durability tier
+  survive the loss of a disk.
 - **Output is at-least-once by default.** The guarantees above that need the
   input log apply only on the effectively-once tier.
 - **A factory runs only on runners of its own language.** Durable state bodies

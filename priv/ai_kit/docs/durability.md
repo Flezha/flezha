@@ -55,7 +55,7 @@ is no ship, so at `local` the disk is the only copy.
 | a runner runs out of memory, its container or node dies | the last few changes may be lost | at-least-once | as a kill: no drain runs |
 | a controller restarts gracefully, with a live peer | no loss | at-least-once | the new instance syncs the registry from the peer; runners stay connected. A graceful stop or drain never waits for the [failure grace](#a-controller-that-fails): its relays move at once |
 | a controller fails (killed, crashed, cut off) and is back within the failure grace | no loss | at-least-once | its relays stay placed on it for `FLEZHA_PROCESS_HUB_NODEDOWN_GRACE_MS` (30 s); inputs sent to them meanwhile are refused and retried by the sender; it restores them from its own disk |
-| a controller fails and stays away past the failure grace | the work since the last ship, at most the RPO target; up to everything without a backend | at-least-once | its peers take its relays over from the shipped copy ([below](#a-controller-that-fails)) |
+| a controller fails and stays away past the failure grace | with [replicas](#keeping-a-copy-on-another-controller-replicas), what its replica had not yet received; with a backend, the work since the last ship, at most the RPO target; up to everything with neither | at-least-once | its peers take its relays over from the newest copy they can reach ([below](#a-controller-that-fails)) |
 | the only controller restarts | no loss | at-least-once | the first recovery round replays the relay list from disk; `/healthz` says `recovering` until relays are bound ([`running_and_testing.md`](running_and_testing.md#after-a-controller-restart)) |
 | the whole cluster starts cold | recovered from the durable registry | none in flight | disk is the only record |
 | a relay moves by cold swap, the default (a drain, a node joining) | no loss | at-least-once | the relay stops, then starts on the new controller, which copies its saved state from the old one before it takes input; a drain waits until each relay that moves has arrived, not for a relay that ended instead, and counts only those as migrated. Input sent during the move gets no answer: a sender that waits for the answer, as every input of an effectively-once relay does, sends again and loses nothing, and input sent without waiting is lost, as in a crash. A failed controller's relays are the two rows above |
@@ -86,10 +86,14 @@ its relays from its own disk and nothing acknowledged is lost. With
 `FLEZHA_AUTO_RESTORE_ENABLED` off, a controller that restarted rather than
 reconnected ends its grace on return: its relays move as below, then back.
 
-Past the grace, its peers take its relays over. With a durability backend each
-starts from its last shipped copy, so the work since that ship is lost, at most
-the RPO target. Without one, a relay starts from whatever older copy the peer
-still holds, or empty: the loss can be everything. A network split that lasts
+Past the grace, its peers take its relays over. With
+[replicas](#keeping-a-copy-on-another-controller-replicas) on, each relay moves
+to the controller that holds its replica and starts from that copy, so only what
+the replica had not yet received is lost. With a durability backend each starts
+from its last shipped copy, or from its replica when that is newer, so the work
+since that ship is lost, at most the RPO target. With neither, a relay starts
+from whatever older copy the peer still holds, or empty: the loss can be
+everything. A network split that lasts
 longer than the grace then follows `FLEZHA_SPLIT_BEHAVIOUR`. A graceful stop, a
 drain and a rolling restart never wait for the grace.
 
@@ -372,7 +376,8 @@ has no `compensate`:
 Everything above is local. A controller that dies with its disk takes its
 relays' state, and the record that they exist, with it; moving state
 between controllers is a one-time pull when a relay moves, not
-replication. Unset, `FLEZHA_DURABILITY_BACKEND` is `none` and a production
+replication, unless [replicas](#keeping-a-copy-on-another-controller-replicas)
+are on. Unset, `FLEZHA_DURABILITY_BACKEND` is `none` and a production
 controller warns on every boot; `none` set explicitly is the same as a build
 without the tier, reported as `durability: local_only`.
 
@@ -433,6 +438,36 @@ marker also waits until every cell of the stream's classes whose records on
 local disk lie past its shipped copy has shipped, whether or not its writer has
 started again.
 
+## Keeping a copy on another controller: replicas
+
+With `FLEZHA_STATE_REPLICAS=1` on every controller, each relay's state is
+also copied to one other controller as the owner syncs it: the controller the
+relay would move to if its own one left. Once a batch of changes is on the
+owner's disk, the bytes it added are sent to that controller, which writes them
+at the same offsets and syncs them. Nothing waits for the copy: an
+acknowledgement is given when the owner's own disk holds the change, as
+without replicas.
+
+When a controller dies with its disk, each relay it ran moves to its replica,
+and the replica's copy becomes the relay's state there. With a durability
+backend as well, the newer of the two copies is taken, compared by lineage as
+in the section above. Without one, the replica is the only copy that survives.
+
+What a hard-killed owner can still lose is what its replica had not yet
+received, normally the last sync batch. A replica further behind than
+`FLEZHA_REPLICA_LAG_ALARM_MS` (10 s) turns `/healthz` to
+`degraded, reason: replica_lag_exceeded`, and `flz controller status` shows
+`durability_replicas` and the largest lag as `durability_replica_lag_ms`.
+Losing the owner and its replica together loses the state unless a durability
+backend holds a copy, and a cluster of one controller has no replica.
+
+When the ring changes, a relay's new replica receives the whole state once and
+then follows it again. A controller that is no longer a relay's replica deletes
+its copy once two sweeps, `FLEZHA_REPLICA_RELEASE_GRACE_MS` (60 s) apart, have
+found it unwanted. A controller started with replicas off deletes the copies it
+holds. A replica counts against the namespace's disk quota on the controller
+that keeps it.
+
 ## How to avoid loss
 
 - **Stop runners gracefully, not with a kill.** Send SIGTERM and set the
@@ -460,9 +495,10 @@ started again.
   job in memory so it re-runs from a clean slate.
 - **Do not treat the on-disk registry as the live truth.** It is what a cold
   start replays.
-- **Set a durability backend** when the state must survive losing a disk; a
-  second controller is capacity, not a backup
-  ([`deploying_a_controller.md`](../deploying/deploying_a_controller.md#several-controllers-on-one-machine)).
+- **Turn on replicas or set a durability backend** when the state must survive
+  losing a disk. A second controller with replicas off is capacity, not a
+  backup ([replicas](#keeping-a-copy-on-another-controller-replicas),
+  [`deploying_a_controller.md`](../deploying/deploying_a_controller.md#several-controllers-on-one-machine)).
 
 ## Limits and gotchas
 

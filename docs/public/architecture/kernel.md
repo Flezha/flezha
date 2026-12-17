@@ -309,7 +309,7 @@ asks for the cut and does not wait for it. This lives in `Flezha.State.InputLog`
 
 Everything above is on one node's disk. A controller that dies **with its disk** loses its
 relays' state, and the registry record that they existed, unless a remote durability
-backend holds a copy. `FLEZHA_DURABILITY_BACKEND` names it: Postgres, S3, or a directory (meant
+backend or, with `FLEZHA_STATE_REPLICAS=1`, another controller's replica holds a copy. `FLEZHA_DURABILITY_BACKEND` names it: Postgres, S3, or a directory (meant
 for storage that outlives the cluster, such as an NFS mount). Unset means local only; in
 production the controller logs a warning on every boot and reports the posture in
 `flz controller status` and `/healthz`.

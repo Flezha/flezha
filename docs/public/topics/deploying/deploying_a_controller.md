@@ -307,15 +307,19 @@ missed variable a refusal rather than damage:
 these per-store variables, so on a co-located controller it clears nothing
 that controller owns. Clear a relocated tree by path, with the controller down.
 
-> #### A second controller is capacity, not a backup {: .warning}
+> #### Without replicas, a second controller is capacity, not a backup {: .warning}
 >
-> Each relay runs on exactly one node, with no replicas, and moving state
-> between controllers reads it from the source node, so a controller that died
-> with its disk answers nothing and the one adopting its work starts cold. A
-> controller that dies with its disk takes its relays' state, and the record
-> of their existence, with it. The remote durability tier is what survives
-> that ([`durability.md`](../core/durability.md)). Two controllers believed to cover
-> each other are worse off than one controller with the tier on.
+> Each relay runs on exactly one node. With replicas off, the default, moving
+> state between controllers reads it from the source node, so a controller that
+> died with its disk answers nothing and the one adopting its work starts cold.
+> A controller that dies with its disk takes its relays' state, and the record
+> of their existence, with it. Two things survive that: `FLEZHA_STATE_REPLICAS=1`,
+> which keeps each relay's state on a second controller
+> ([replicas](../core/durability.md#keeping-a-copy-on-another-controller-replicas)),
+> and the remote durability tier
+> ([`durability.md`](../core/durability.md#surviving-the-loss-of-a-disk-the-remote-tier)).
+> Two controllers believed to cover each other with neither on are worse off
+> than one controller with the tier on.
 
 ## Graceful shutdown
 
