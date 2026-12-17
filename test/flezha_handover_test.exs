@@ -393,7 +393,11 @@ defmodule FlezhaTest.Handover do
   def report_arrival(child_data, test_pid, relay_id, peer, source) do
     if child_data.child_spec.id == relay_id do
       alive? = :erpc.call(peer, Process, :alive?, [source])
-      writers = :erpc.call(peer, WriterRegistry, :live_writers, [relay_id])
+      # Registry drops a stopped writer's entry asynchronously.
+      writers =
+        :erpc.call(peer, WriterRegistry, :live_writers, [relay_id])
+        |> Enum.filter(&:erpc.call(peer, Process, :alive?, [&1]))
+
       send(test_pid, {:arriving, relay_id, alive?, writers})
     end
 
