@@ -78,6 +78,8 @@ defmodule Flezha.State.Replica.Sender do
         | refs: refs
       })
 
+    state = forget_untargeted(state, running)
+
     for {node, ms} <- Replica.lag(),
         do: :telemetry.execute([:flezha, :state, :replica_lag], %{lag_ms: ms}, %{node: node})
 
@@ -114,6 +116,15 @@ defmodule Flezha.State.Replica.Sender do
     |> Enum.filter(&match?({_node, _entry, _ref, _progress}, &1))
     |> Enum.group_by(&elem(&1, 0))
     |> Enum.reduce(%{state | behind: MapSet.new()}, &send_batch(&1, &2, tick))
+  end
+
+  # A node no running class replicates to will never confirm what it owes:
+  # its relay stopped or moved, or the ring left it.
+  defp forget_untargeted(state, running) do
+    targeted = MapSet.new(running, fn class -> class |> target() |> elem(1) |> elem(1) end)
+    {gone, nodes} = Map.split_with(state.nodes, fn {node, _} -> node not in targeted end)
+    Enum.each(Map.keys(gone), &Replica.put_lag(&1, nil))
+    %{state | nodes: nodes}
   end
 
   defp target(class) do

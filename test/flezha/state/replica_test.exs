@@ -15,6 +15,7 @@ defmodule FlezhaTest.State.ReplicaTest do
   alias Flezha.Config.Environment
   alias Flezha.Convergence.Verdict
   alias Flezha.Identificator
+  alias Flezha.Relay.ClassRegistry
   alias Flezha.State.{Adoption, DurabilityTier, Paths, Ref, Replica, TestHelpers, WalTransfer}
   alias Flezha.State.Replica.{Receiver, Sender}
   alias FlezhaTest.Helper.GroupedHubTestHelper
@@ -153,6 +154,26 @@ defmodule FlezhaTest.State.ReplicaTest do
 
       stop_supervised!(Sender)
       Replica.put_lag(down, nil)
+    end
+
+    # fails when: a node nothing replicates to any more reads as lagging until
+    # a restart, or a node still replicated to loses its lag at the sweep.
+    test "a sweep forgets the lag of a node no running class replicates to", ctx do
+      down = :"down@replica.test"
+      on_exit(fn -> Replica.put_lag(down, nil) end)
+      stub(Replica, :replica_of, fn _class, _namespace -> down end)
+      stub(ClassRegistry, :persistent?, fn _class -> true end)
+      stub(ClassRegistry, :running, fn -> [ctx.class] end)
+      Replica.publish(ctx.ref, byte_size(ctx.wal), :handle)
+
+      send(ctx.sender, :sweep)
+      assert Map.has_key?(:sys.get_state(ctx.sender).nodes, down)
+      assert Map.has_key?(Replica.lag(), down)
+
+      stub(ClassRegistry, :running, fn -> [] end)
+      send(ctx.sender, :sweep)
+      assert :sys.get_state(ctx.sender).nodes == %{}
+      refute Map.has_key?(Replica.lag(), down)
     end
   end
 
