@@ -77,6 +77,11 @@ defmodule Flezha.Config.RuntimeDrillTest do
       values = for {run, peer} <- runs, do: Map.fetch!(Environment.per_run(run, peer), key)
       assert Enum.uniq(values) == values, "two controllers were given one #{key}"
     end
+
+    # Peers alive at once are minted close together, so neighbouring indexes
+    # must not share a data-plane port.
+    ports = for peer <- 1..100, do: Environment.per_run(token, peer).quic_listen_address
+    assert Enum.uniq(ports) == ports, "two peers were given one data-plane port"
   end
 
   test "a production boot with no durability backend named resolves to the refusal" do

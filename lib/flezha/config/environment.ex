@@ -352,8 +352,11 @@ defmodule Flezha.Config.Environment do
   # One slice of a thousand-wide band per contested port, so the next one is a
   # base and a line. A peer takes a slice of its own so two BEAMs on one host
   # never bid for one port.
+  # The index itself, never 0 (the host's own slice): peers alive at once are
+  # minted close together, so a hash into few buckets would hand two of them
+  # one port and fail the second one's boot.
   defp peer_offset(nil), do: 0
-  defp peer_offset(peer), do: :erlang.phash2(peer, 1_000) + 1
+  defp peer_offset(peer), do: rem(peer, 9_999) + 1
 
   defp nest(config, key, value) when is_atom(key), do: Keyword.put(config, key, value)
 
