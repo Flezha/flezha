@@ -257,7 +257,12 @@ defmodule FlezhaTest.Helper.NodeTestHelper do
     end
 
     # Start the flezha application on the peer node.
-    :erpc.call(node_name, Application, :ensure_all_started, [:flezha], @peer_boot_timeout_ms)
+    # A failed boot stops every application it started, telemetry included, so
+    # an unchecked answer surfaces later as an unrelated missing process.
+    case :erpc.call(node_name, Application, :ensure_all_started, [:flezha], @peer_boot_timeout_ms) do
+      {:ok, _started} -> :ok
+      {:error, reason} -> raise "flezha did not boot on #{node_name}: #{inspect(reason)}"
+    end
 
     # Mirror `test_helper.exs`'s `:logger.set_module_level/2` cap on the
     # peer so the noisy `ProcessHub.Service.LoggerService.error/3` lines
