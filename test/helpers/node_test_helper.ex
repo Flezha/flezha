@@ -260,8 +260,12 @@ defmodule FlezhaTest.Helper.NodeTestHelper do
     # A failed boot stops every application it started, telemetry included, so
     # an unchecked answer surfaces later as an unrelated missing process.
     case :erpc.call(node_name, Application, :ensure_all_started, [:flezha], @peer_boot_timeout_ms) do
-      {:ok, _started} -> :ok
-      {:error, reason} -> raise "flezha did not boot on #{node_name}: #{inspect(reason)}"
+      {:ok, _started} ->
+        :ok
+
+      {:error, reason} ->
+        unless Keyword.get(opts, :boot_refused, false),
+          do: raise("flezha did not boot on #{node_name}: #{inspect(reason)}")
     end
 
     # Mirror `test_helper.exs`'s `:logger.set_module_level/2` cap on the
@@ -308,8 +312,20 @@ defmodule FlezhaTest.Helper.NodeTestHelper do
     end)
 
     for key <- @owned_resources,
-        do: {key, Keyword.get_lazy(opts, key, fn -> Map.fetch!(derived, key) end)}
+        do: {key, Keyword.get_lazy(opts, key, fn -> owned(key, derived) end)}
   end
+
+  # A port derived from the run token can meet one another suite on this host
+  # derived from its own, and the peer that loses cannot bind: the OS hands out
+  # one nobody holds.
+  defp owned(:quic_listen_address, _derived) do
+    {:ok, socket} = :gen_udp.open(0)
+    {:ok, port} = :inet.port(socket)
+    :ok = :gen_udp.close(socket)
+    "0.0.0.0:#{port}"
+  end
+
+  defp owned(key, derived), do: Map.fetch!(derived, key)
 
   # `System.unique_integer/1` restarts low in every BEAM, so the run token is
   # what keeps two suites on one host from minting the same peer name.

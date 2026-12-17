@@ -132,7 +132,11 @@ defmodule FlezhaTest.Boot.ControllerColocationTest do
     streams = Path.wildcard(Path.join(dir, "*_stream_*.sock"))
     runners = Enum.sort(FleetManager.active_runners("default"))
 
-    {_pid, peer} = NodeTestHelper.start_peer_node(:colocation_clobber, socket_files_path: dir)
+    {_pid, peer} =
+      NodeTestHelper.start_peer_node(:colocation_clobber,
+        socket_files_path: dir,
+        boot_refused: true
+      )
 
     # It never reached ready, and its refusal names the path and the variable.
     assert :erpc.call(peer, Process, :whereis, [Flezha.Supervisor]) == nil
