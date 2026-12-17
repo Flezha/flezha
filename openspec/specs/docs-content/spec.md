@@ -376,16 +376,14 @@ same services.
 
 ### Requirement: The first surfaces SHALL open with the event-to-action statement
 
-The README and `docs/public/getting_started/what_is_flezha.md` SHALL open, before the
-clustering statement and before the first code block, with the line
-"Scalable · Low latency · Self-hosted · Open source", the headline "Turn live data into safe
-actions." and the paragraph "Flezha is a distributed event-to-action runtime for any work that
-reacts to streams of events and keeps state: orders, real-time data feeds, user sessions, AI
-agents. You write the logic in your language, on one box or a whole cluster; placement, retries
-and crash recovery are its job.", word for word on both, naming no programming language. The
-`description` in
-`mix.exs` SHALL be the headline followed by the paragraph's first sentence. The statement SHALL
-name no other product.
+The README and `docs/public/getting_started/what_is_flezha.md` SHALL open, before the clustering
+statement and before the first code block, with the line "Scalable · Low latency · Self-hosted ·
+Open source", the headline "Turn live data into safe actions." and the paragraph "Flezha is a
+distributed, durable event-to-action runtime for any work that reacts to events and keeps state:
+workflows, real-time data streams, AI agents. You write the logic in your language, on one box or
+a whole cluster; placement, retries and crash recovery are its job.", word for word on both,
+naming no programming language. The `description` in `mix.exs` SHALL be the headline followed by
+the paragraph's first sentence. The statement SHALL name no other product.
 
 #### Scenario: The README and the overview open alike
 
