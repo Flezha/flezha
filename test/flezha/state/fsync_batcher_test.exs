@@ -183,11 +183,11 @@ defmodule Flezha.State.FsyncBatcherTest do
     # outlast the caller's `fsync_batcher_call_ms` and `flush_now` exits.
     test "stuck writers cost a drain one writer's call limit, not one each" do
       set_mimic_global()
-      cells = for i <- 1..6, do: TestHelpers.sample_cell_id("stuck_#{i}")
+      cells = for i <- 1..16, do: TestHelpers.sample_cell_id("stuck_#{i}")
       stub(WriterRegistry, :lookup, fn _cell_id -> {:ok, self()} end)
 
       stub(WalWriter, :fsync, fn _pid ->
-        Process.sleep(1_100)
+        Process.sleep(400)
         {:error, {:wal_writer_unavailable, :timeout}}
       end)
 
