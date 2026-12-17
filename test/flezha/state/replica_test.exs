@@ -98,7 +98,13 @@ defmodule FlezhaTest.State.ReplicaTest do
       Process.register(self(), Receiver)
       stub(Replica, :replica_of, fn _class, _namespace -> node() end)
       sender = start_supervised!(Sender)
-      on_exit(fn -> Replica.unpublish(ctx.ref) end)
+      # The stand-in receiver never confirms, so the lag it leaves would read
+      # as a lagging replica in every later health verdict.
+      on_exit(fn ->
+        Replica.unpublish(ctx.ref)
+        Replica.put_lag(node(), nil)
+      end)
+
       %{sender: sender, wal: File.read!(Paths.wal_path(ctx.cell))}
     end
 
