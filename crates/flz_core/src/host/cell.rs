@@ -5,18 +5,17 @@
 //! `HostDispatcher` answers.
 
 use std::any::Any;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 use super::decl::HostClock;
 use crate::cell::{CellSlot, ItemDisposition, TaskletDispatcher};
 use crate::channel::{BuildCellArgs, RetryPolicy};
-use crate::flusher::{CellFlusher, FlushableBuffer};
+use crate::flusher::{CellFlusher, FlushBuffer};
 use crate::header::HeaderTemplate;
 use crate::poll_core::ItemAttempt;
 use crate::relay::topology::CorrectionPolicy;
 use crate::schema;
 use crate::timer::PendingTimers;
-use crate::util::LockRecover;
 
 /// A payload as the host layer carries it — the bytes plus what the
 /// core resolved about them; the erased value inside a host class's
@@ -86,9 +85,7 @@ pub(super) fn build_host_cell_slot(
     let mailbox_capacity = tasklet_desc.mailbox_capacity;
     let tasklet_name = tasklet_desc.name.to_string();
     let parts = crate::cell::slot_parts(args.instance_id.as_ref(), &tasklet_name, args.cell_key);
-    let flush_buffer: Arc<Mutex<Box<dyn FlushableBuffer>>> = Arc::new(Mutex::new(
-        Box::<BytesBuffer>::default() as Box<dyn FlushableBuffer>,
-    ));
+    let flush_buffer = FlushBuffer::new(Box::<BytesBuffer>::default());
     let header = facts.header();
     let flusher_entry_id = facts.persistent.then(|| {
         CellFlusher::instance().register(

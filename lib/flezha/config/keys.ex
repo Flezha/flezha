@@ -560,7 +560,7 @@ defmodule Flezha.Config.Keys do
     {:push_holdback_max, :positive_int, 4_096,
      runtimes: [:rust], env: "FLEZHA_PUSH_HOLDBACK_MAX"},
     {:flush_before_emit, :bool, true, runtimes: [:rust], env: "FLEZHA_FLUSH_BEFORE_EMIT"},
-    {:flush_linger_ms, :ms, 5, runtimes: [:rust], env: "FLEZHA_FLUSH_LINGER_MS"},
+    {:flush_linger_ms, :ms, 0, runtimes: [:rust], env: "FLEZHA_FLUSH_LINGER_MS"},
     {:drop_nothing_nonparking, :bool, false,
      runtimes: [:rust], env: "FLEZHA_DROP_NOTHING_NONPARKING"},
     {:broken_pipe_window_ms, :ms, 5_000, runtimes: [:rust], env: "FLEZHA_BROKEN_PIPE_WINDOW_MS"},

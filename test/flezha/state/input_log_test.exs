@@ -997,7 +997,7 @@ defmodule Flezha.State.InputLogTest do
   end
 
   describe "the fsync companion's death" do
-    test "no fsync tick is sent to a companion that has exited", %{class: class} do
+    test "no fsync ask is sent to a companion that has exited", %{class: class} do
       {log, syncer} = live_log(class)
       died = attach_syncer_died()
       :erlang.trace(log, true, [:send])

@@ -212,7 +212,7 @@ fn a_cell_holding_work_keeps_the_relay_awake_until_it_is_done() {
     // A buffer the flusher holds.
     let (node, rx) = bound(&factory, "sleep-busy-flush");
     let (_, slot) = only_cell(&node, "sleep-busy-flush");
-    let flushing = slot.flush_buffer.lock().unwrap();
+    let flushing = slot.flush_buffer.lock_recover();
     assert!(park_of(&rx, "sleep-busy-flush", hold).is_none());
     drop(flushing);
     assert!(park_of(&rx, "sleep-busy-flush", Duration::from_secs(5)).is_some());

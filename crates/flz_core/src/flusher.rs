@@ -1,15 +1,17 @@
-//! The per-process drain thread and the wire frames it builds: every linger
-//! tick it drains each registered Cell's buffer into `cell_state_change`
-//! / `cell_effect_record` frames (layout in `docs/internal/sdk/state_persistence.md`)
-//! and ships them through the state sink. The invariant: a change leaves its
-//! buffer exactly once, under a seq fetched from the Cell's own counter, so
-//! a background drain and an inline flush never gap or duplicate.
+//! The per-process drain thread and the wire frames it builds: it drains each
+//! Cell whose buffer took something into `cell_state_change` /
+//! `cell_effect_record` frames (layout in `docs/internal/sdk/state_persistence.md`)
+//! and ships them through the state sink, woken by the change itself. The
+//! invariant: a change leaves its buffer exactly once, under a seq fetched
+//! from the Cell's own counter, so a background drain and an inline flush
+//! never gap or duplicate.
 
 use std::any::Any;
+use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 
@@ -33,11 +35,89 @@ pub enum SendError {
 /// Ship one built frame under a data-stream payload id.
 pub type SendFrameFn = Arc<dyn Fn(&str, &[u8]) -> Result<(), SendError> + Send + Sync + 'static>;
 
+/// A Cell's flush buffer as the Cell and the flusher share it. A lock taken
+/// through [`Self::lock_recover`] that is released with something to drain
+/// queues the Cell for the flusher, once until the drain that takes it, so
+/// no change waits for a pass that would not look at it.
+pub struct FlushBuffer {
+    buffer: Mutex<Box<dyn FlushableBuffer>>,
+    queued: AtomicBool,
+    /// The entry and the flusher it is registered with.
+    entry: OnceLock<(FlusherEntryId, std::sync::Weak<CellFlusher>)>,
+}
+
+impl FlushBuffer {
+    pub fn new(buffer: Box<dyn FlushableBuffer>) -> Arc<Self> {
+        Arc::new(FlushBuffer {
+            buffer: Mutex::new(buffer),
+            queued: AtomicBool::new(false),
+            entry: OnceLock::new(),
+        })
+    }
+
+    pub fn lock_recover(&self) -> FlushGuard<'_> {
+        FlushGuard {
+            owner: self,
+            guard: self.buffer.lock_recover(),
+        }
+    }
+
+    /// `None` while another thread holds it, or a panic poisoned it.
+    pub fn try_lock(&self) -> Option<FlushGuard<'_>> {
+        let guard = self.buffer.try_lock().ok()?;
+        Some(FlushGuard { owner: self, guard })
+    }
+
+    /// Queue the Cell whatever its buffer holds: a drain that had to skip it
+    /// may ship now.
+    pub fn wake(&self) {
+        let Some((id, flusher)) = self.entry.get() else {
+            return;
+        };
+        if !self.queued.swap(true, Ordering::AcqRel) {
+            if let Some(flusher) = flusher.upgrade() {
+                flusher.queue(*id);
+            }
+        }
+    }
+}
+
+/// The lock on a [`FlushBuffer`]; its release queues the Cell when a drain
+/// is owed. The check runs under the lock, and the drain clears the queued
+/// flag before it locks, so a change is either seen by that drain or queues
+/// the Cell again.
+pub struct FlushGuard<'a> {
+    owner: &'a FlushBuffer,
+    guard: MutexGuard<'a, Box<dyn FlushableBuffer>>,
+}
+
+impl Deref for FlushGuard<'_> {
+    type Target = Box<dyn FlushableBuffer>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl DerefMut for FlushGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+    }
+}
+
+impl Drop for FlushGuard<'_> {
+    fn drop(&mut self) {
+        if self.guard.owes_drain() {
+            self.owner.wake();
+        }
+    }
+}
+
 struct FlusherEntry {
     cell_identity: Arc<Vec<u8>>,
     /// The instance's processed prefix, reported after each drain.
     prefix: Option<Arc<crate::prefix::PrefixLedger>>,
-    buffer: Arc<Mutex<Box<dyn FlushableBuffer>>>,
+    buffer: Arc<FlushBuffer>,
     keeps_state: bool,
     change_seq: Arc<AtomicU64>,
     header: HeaderTemplate,
@@ -48,10 +128,11 @@ struct FlusherEntry {
 
 impl FlusherEntry {
     fn drain(&self) {
+        self.buffer.queued.store(false, Ordering::Release);
         // A Cell owing an undelivered inter-tasklet push keeps its records:
         // the offset must not become durable ahead of the edge delivery it
         // derives from. Bounded — a gated Cell is handed no further work, so
-        // at most one item's record waits here.
+        // at most one item's record waits here, and the clear wakes it.
         if self.push_deferred.load(Ordering::Acquire) {
             return;
         }
@@ -109,6 +190,10 @@ pub trait FlushableBuffer: Send + Any {
 
     /// Nothing flushable; an open checkpoint interval does not count.
     fn is_empty(&self) -> bool;
+
+    /// Something a drain would ship or release: a flushable change or record,
+    /// or a hold.
+    fn owes_drain(&self) -> bool;
 
     /// Drop everything not yet shipped, an open checkpoint interval's
     /// accumulation included, for a restore.
@@ -181,6 +266,11 @@ pub struct CellFlusher {
     /// pass whether or not any of their Cells keeps a record: an input that
     /// settles into no record moves the prefix too.
     prefixes: Mutex<Vec<std::sync::Weak<crate::prefix::PrefixLedger>>>,
+    /// Cells queued for the next pass, in the order they asked.
+    ready: Mutex<Vec<FlusherEntryId>>,
+    /// A ledger moved since the last report.
+    prefixes_moved: AtomicBool,
+    wake: Condvar,
     next_entry_id: AtomicU64,
     shutdown: Arc<AtomicBool>,
     linger_ms: u64,
@@ -189,20 +279,26 @@ pub struct CellFlusher {
 static FLUSHER: OnceLock<Arc<CellFlusher>> = OnceLock::new();
 
 const ENV_LINGER_MS: &str = "FLEZHA_FLUSH_LINGER_MS";
-const DEFAULT_LINGER_MS: u64 = 5;
+const DEFAULT_LINGER_MS: u64 = 0;
+/// How long a marker the wire refused waits before the next try, so a wire
+/// that refuses does not spin the thread.
+const MARKER_RETRY: Duration = Duration::from_millis(5);
+
+/// A ledger moved: report it after the next pass.
+pub(crate) fn prefix_moved() {
+    if let Some(flusher) = FLUSHER.get() {
+        if !flusher.prefixes_moved.swap(true, Ordering::AcqRel) {
+            let _ready = flusher.ready.lock_recover();
+            flusher.wake.notify_one();
+        }
+    }
+}
 
 impl CellFlusher {
     pub fn instance() -> Arc<CellFlusher> {
         FLUSHER
             .get_or_init(|| {
-                let linger_ms = crate::util::env_parse(ENV_LINGER_MS, DEFAULT_LINGER_MS);
-                let flusher = Arc::new(CellFlusher {
-                    entries: Arc::new(DashMap::new()),
-                    prefixes: Mutex::new(Vec::new()),
-                    next_entry_id: AtomicU64::new(0),
-                    shutdown: Arc::new(AtomicBool::new(false)),
-                    linger_ms,
-                });
+                let flusher = Self::new(crate::util::env_parse(ENV_LINGER_MS, DEFAULT_LINGER_MS));
                 let handle = Arc::clone(&flusher);
                 thread::Builder::new()
                     .name("flezha-flusher".to_string())
@@ -211,6 +307,19 @@ impl CellFlusher {
                 flusher
             })
             .clone()
+    }
+
+    fn new(linger_ms: u64) -> Arc<CellFlusher> {
+        Arc::new(CellFlusher {
+            entries: Arc::new(DashMap::new()),
+            prefixes: Mutex::new(Vec::new()),
+            ready: Mutex::new(Vec::new()),
+            prefixes_moved: AtomicBool::new(false),
+            wake: Condvar::new(),
+            next_entry_id: AtomicU64::new(0),
+            shutdown: Arc::new(AtomicBool::new(false)),
+            linger_ms,
+        })
     }
 
     /// Report `prefix` after every pass until its instance is removed.
@@ -232,7 +341,7 @@ impl CellFlusher {
     }
 
     /// Drop a removed relay's Cell entry after one last drain, so a change
-    /// buffered in the last linger window ships. Idempotent.
+    /// buffered since the last pass ships. Idempotent.
     pub fn deregister_drained(&self, id: FlusherEntryId) {
         if let Some((_, entry)) = self.entries.remove(&id) {
             entry.drain();
@@ -243,16 +352,17 @@ impl CellFlusher {
     /// removal.
     #[allow(clippy::too_many_arguments)]
     pub fn register(
-        &self,
+        self: &Arc<Self>,
         cell_identity: Arc<Vec<u8>>,
         prefix: Option<Arc<crate::prefix::PrefixLedger>>,
-        buffer: Arc<Mutex<Box<dyn FlushableBuffer>>>,
+        buffer: Arc<FlushBuffer>,
         keeps_state: bool,
         change_seq: Arc<AtomicU64>,
         header: HeaderTemplate,
         push_deferred: Arc<AtomicBool>,
     ) -> FlusherEntryId {
         let id = FlusherEntryId(self.next_entry_id.fetch_add(1, Ordering::Relaxed));
+        let _ = buffer.entry.set((id, Arc::downgrade(self)));
         self.entries.insert(
             id,
             FlusherEntry {
@@ -277,32 +387,66 @@ impl CellFlusher {
         })
     }
 
-    /// One synchronous drain pass, for tests.
+    /// One synchronous drain of every registered Cell, for tests.
     #[cfg(test)]
     pub fn drain_now_for_tests(&self) {
-        self.drain_pass();
+        self.pass(self.entries.iter().map(|entry| *entry.key()).collect());
+    }
+
+    fn queue(&self, id: FlusherEntryId) {
+        self.ready.lock_recover().push(id);
+        self.wake.notify_one();
     }
 
     fn run_loop(self: Arc<Self>) {
+        let mut refused = false;
         while !self.shutdown.load(Ordering::Acquire) {
-            thread::sleep(Duration::from_millis(self.linger_ms));
-            self.drain_pass();
+            let cells = self.wait_for_work(refused);
+            let began = Instant::now();
+            refused = self.pass(cells);
+            if self.linger_ms > 0 {
+                let linger = Duration::from_millis(self.linger_ms);
+                thread::sleep(linger.saturating_sub(began.elapsed()));
+            }
         }
     }
 
-    fn drain_pass(&self) {
-        for entry_ref in self.entries.iter() {
-            entry_ref.value().drain();
+    /// Drain `cells`, then report the watched ledgers; whether the wire
+    /// refused a marker.
+    fn pass(&self, cells: Vec<FlusherEntryId>) -> bool {
+        for id in cells {
+            if let Some(entry) = self.entries.get(&id) {
+                entry.drain();
+            }
         }
+        // Cleared before the report, so a move it does not cover asks for
+        // another pass.
+        self.prefixes_moved.store(false, Ordering::Release);
+        let mut refused = false;
         self.prefixes
             .lock_recover()
             .retain(|watched| match watched.upgrade() {
                 Some(prefix) => {
-                    prefix.report();
+                    refused |= !prefix.report();
                     true
                 }
                 None => false,
             });
+        refused
+    }
+
+    /// The Cells queued since the last pass, once there is one or a ledger
+    /// moved; after `MARKER_RETRY` with neither when a marker was refused.
+    fn wait_for_work(&self, refused: bool) -> Vec<FlusherEntryId> {
+        let timeout = if refused { MARKER_RETRY } else { Duration::MAX };
+        let idle = |ready: &mut Vec<FlusherEntryId>| {
+            ready.is_empty() && !self.prefixes_moved.load(Ordering::Acquire)
+        };
+        let (mut ready, _) = self
+            .wake
+            .wait_timeout_while(self.ready.lock_recover(), timeout, idle)
+            .unwrap_or_else(|p| p.into_inner());
+        std::mem::take(&mut *ready)
     }
 }
 
@@ -422,6 +566,10 @@ pub(crate) fn decode_cell_identity(bytes: &[u8]) -> Option<(String, String, Stri
         None
     }
 }
+
+#[cfg(test)]
+#[path = "flusher_tests.rs"]
+mod wake_tests;
 
 #[cfg(test)]
 mod identity_tests {

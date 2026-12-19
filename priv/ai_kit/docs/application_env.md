@@ -102,7 +102,7 @@ setting has one layer: there is no per-class map over a class's own value.
 <!-- config-keys:begin application_env -->
 | Key | Type | Default |
 |---|---|---|
-| `:agent_fsync_interval_ms` | ms | `5` |
+| `:agent_fsync_interval_ms` | ms | `0` |
 | `:audit_log[:dir]` | path | `storage/app/audit` |
 | `:audit_log[:enabled]` | bool | `false` |
 | `:audit_log[:extra_subscriptions]` | term | `[]` |

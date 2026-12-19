@@ -7,7 +7,6 @@ use std::sync::Arc;
 use super::activation_tests::work_and_effect;
 use crate::schema;
 use crate::test_support::spin_until;
-use crate::util::LockRecover;
 
 /// The next leave for `relay`, taken off the direct queue unanswered, or
 /// `None` once `done` holds first; due wakes are promoted meanwhile, as a

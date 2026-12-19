@@ -474,6 +474,10 @@ impl<B: Bodies> FlushableBuffer for EffectBuffer<B> {
         self.changes.is_empty() && self.effects.is_empty() && self.timer_ops.is_empty()
     }
 
+    fn owes_drain(&self) -> bool {
+        !self.is_empty() || !self.holds.is_empty()
+    }
+
     fn discard_unshipped(&mut self) {
         self.staged.clear();
         self.staged_holds.clear();

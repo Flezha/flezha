@@ -12,8 +12,9 @@ defmodule Flezha.State.Replica do
   directory and skipped by every scan of owned state, so the readers of owned
   state read it unchanged and nothing ships or sweeps it as this node's own.
 
-  Writers publish here, after each successful sync, how far their file is
-  synced and the handle it was synced through: one ETS write per sync. A new
+  Writers publish here (through `Flezha.State.Replica.Sender.publish/3`), after
+  each successful sync, how far their file is synced and the handle it was
+  synced through: one ETS write per sync. A new
   handle is a rewritten file (a prefix cut, a rewind, a reopen), which the
   replica pulls whole.
   """

@@ -147,10 +147,12 @@ sequence number by reading the log instead of guessing. The record is defined in
 
 ## When a change is durable
 
-The controller does not fsync each record. A shared batcher syncs every writer that has
-something new, every 5 ms by default (`:agent_fsync_interval_ms`, 1 to 1000; a value outside
-that range stops the batcher from starting), and the tick runs only while a writer has unsynced
-records. The batcher is `Flezha.State.FsyncBatcher`.
+The controller does not fsync each record. A shared batcher has every writer with something
+new sync as soon as the disk is free: the log's stripe starts a sync at once when none is
+running, and what is written meanwhile joins the next one, so batches grow with load. An
+optional floor, `:agent_fsync_interval_ms` (0 by default, 0 to 1000; a value outside that range
+stops the batcher from starting), sets the least time between two rounds of syncs for disks
+that limit syncs per second. The batcher is `Flezha.State.FsyncBatcher`.
 
 What happens to an output inside that window depends on `exactly`:
 
@@ -747,7 +749,7 @@ and has no setting of its own.
 
 ## Limits and gotchas
 
-- **At least once is the default.** A crash inside the 5 ms fsync window can send an output
+- **At least once is the default.** A crash before a record's sync can send an output
   again. Use `exactly: effectively_once` with a deduplicating output plugin when that matters.
 - **A restore ships the whole tail after the snapshot.** A cell that rarely compacts restores
   slowly; lower its size or age floor.

@@ -267,9 +267,9 @@ defmodule Flezha.Config.DurationRows do
     {:schedule_store_call_ms, :ms, 5_000, []},
 
     # ---- state: logs, watchdogs, retention ---------------------------------
-    {:agent_fsync_interval_ms, :ms, 5, key: true, env_default: [test: 1]},
+    {:agent_fsync_interval_ms, :ms, 0, key: true},
     {:agent_fsync_max_interval_ms, :ms, 1_000, []},
-    {:agent_fsync_min_interval_ms, :ms, 1, []},
+    {:agent_fsync_min_interval_ms, :ms, 0, []},
     # How old a sealed segment of the shared Cell log is before its live records
     # may be copied forward, which is also how often the reclaim runs.
     {:state_log_reclaim_age_ms, :ms, 600_000, key: true},

@@ -5,10 +5,11 @@ defmodule Flezha.State.FsyncBatcherTest do
 
   import ExUnit.CaptureLog
   import FlezhaTest.Helper.MimicGlobal
+  import FlezhaTest.Helper.NodeTestHelper, only: [wait_until: 2]
 
   alias Flezha.Process.Timer
-  alias Flezha.State.{FsyncBatcher, Supervisor, TestHelpers, WalWriter, WriterRegistry}
-  alias FlezhaTest.Helper.NodeTestHelper
+  alias Flezha.State.{FsyncBatcher, InputLog, Supervisor, TestHelpers, WalWriter, WriterRegistry}
+  alias FlezhaTest.Helper.Telemetry
 
   setup do
     case start_supervised({Elixir.Registry, keys: :unique, name: Supervisor.registry_name()}) do
@@ -25,16 +26,16 @@ defmodule Flezha.State.FsyncBatcherTest do
   end
 
   describe "init validation" do
-    test "rejects out-of-range tick interval" do
+    test "rejects an out-of-range floor" do
       Process.flag(:trap_exit, true)
 
       # capture_log suppresses the proc_lib crash report emitted when init/1
       # returns {:stop, ...} — these tests assert that exact path.
       capture_log(fn ->
-        assert {:error, {:interval_out_of_range, 0, [1, 1000]}} =
-                 start_unnamed_init(interval_ms: 0)
+        assert {:error, {:interval_out_of_range, -1, [0, 1000]}} =
+                 start_unnamed_init(interval_ms: -1)
 
-        assert {:error, {:interval_out_of_range, 1001, [1, 1000]}} =
+        assert {:error, {:interval_out_of_range, 1001, [0, 1000]}} =
                  start_unnamed_init(interval_ms: 1001)
       end)
     end
@@ -48,18 +49,16 @@ defmodule Flezha.State.FsyncBatcherTest do
     end
   end
 
-  describe "mark_dirty + tick" do
-    # Reuse the application-started FsyncBatcher (default interval = 5 ms).
-    # Stopping it would race with the application supervisor's restart loop.
+  describe "mark_dirty + flush under a floor" do
+    # Isolated batchers with a 1 s floor: the round at their start uses it up,
+    # so a mark stays dirty until the explicit flush.
 
-    test "10 marks of the same writer fan out to 1 fsync per tick window" do
+    test "10 marks of the same writer fan out to 1 fsync per round" do
       pid = TestHelpers.sample_cell_id("batcher_one")
       {:ok, _} = Supervisor.find_or_start(pid)
 
-      # Isolated batcher with a long interval so our explicit flush is the only
-      # drain. The application's 5 ms singleton would race a background tick
-      # into the mark loop and split the batch into two fsyncs (flaky); it also
-      # stays idle here, so the global handler only sees this instance's tick.
+      # The application's singleton would ask at each mark and split the batch;
+      # it also stays idle here, so the handler only sees this instance's round.
       {:ok, batcher} = GenServer.start_link(FsyncBatcher, interval_ms: 1000)
       # A fresh batcher starts with every writer registered on the NODE dirty.
       # The drain clears the ones that sync; a neighbouring module's writer whose
@@ -86,7 +85,7 @@ defmodule Flezha.State.FsyncBatcherTest do
       assert Agent.get(fakelog, & &1) == 1 + residue
     end
 
-    test "tick coalesces dirty set" do
+    test "a round coalesces the dirty set" do
       a = TestHelpers.sample_cell_id("a")
       b = TestHelpers.sample_cell_id("b")
       {:ok, _} = Supervisor.find_or_start(a)
@@ -147,7 +146,7 @@ defmodule Flezha.State.FsyncBatcherTest do
              "a sync that can never happen was kept for the next drain"
     end
 
-    test "a writer that refuses its fsync stays dirty for the next drain" do
+    test "a writer that refuses its fsync stays dirty for the next round" do
       pid = TestHelpers.sample_cell_id("refused")
       {:ok, _} = Supervisor.find_or_start(pid)
       {:ok, srv} = Supervisor.lookup(pid)
@@ -184,7 +183,8 @@ defmodule Flezha.State.FsyncBatcherTest do
     test "stuck writers cost a drain one writer's call limit, not one each" do
       set_mimic_global_until_exit()
       cells = for i <- 1..16, do: TestHelpers.sample_cell_id("stuck_#{i}")
-      stub(WriterRegistry, :lookup, fn _cell_id -> {:ok, self()} end)
+      test_pid = self()
+      stub(WriterRegistry, :lookup, fn _cell_id -> {:ok, test_pid} end)
 
       stub(WalWriter, :fsync, fn _pid ->
         Process.sleep(400)
@@ -198,89 +198,161 @@ defmodule Flezha.State.FsyncBatcherTest do
     end
   end
 
-  # Read from the batcher's own state: a tick that is not armed is a wake that
-  # cannot happen, which a window with no `:tick` in it could only suggest.
-  describe "the tick is armed only while something is dirty" do
-    test "an idle batcher arms none, a mark arms one a second mark keeps, the tick disarms it" do
-      id = TestHelpers.sample_cell_id("idle_batcher")
-      # Registered before the batcher starts, so `idle_batcher/0` sees it seeded
-      # and its tick armed.
-      {:ok, _} = Supervisor.find_or_start(id)
-      batcher = idle_batcher()
-
-      refute tick_armed?(batcher), "a batcher with nothing dirty kept its tick armed"
+  describe "asking as soon as the disk is free" do
+    # fails when: a mark waits for a timer instead of asking at once, or an
+    # asked batcher keeps a timer that would wake it with nothing to do.
+    test "an idle batcher asks a marked writer at once and arms nothing" do
+      id = fake_writer("at_once")
+      batcher = start_batcher(0)
+      assert_receive {:"$gen_cast", :fsync}, 1_000
 
       FsyncBatcher.mark_dirty(id, batcher)
-      assert %{timers: %{tick: armed}} = :sys.get_state(batcher)
-      FsyncBatcher.mark_dirty(id, batcher)
+      assert_receive {:"$gen_cast", :fsync}, 1_000
 
-      assert %{timers: %{tick: ^armed}} = :sys.get_state(batcher),
-             "a mark on an armed batcher re-armed its tick"
-
-      drained =
-        NodeTestHelper.wait_until(
-          fn ->
-            state = :sys.get_state(batcher)
-            MapSet.size(state.dirty_set) == 0 and state
-          end,
-          5_000,
-          10
-        )
-
-      assert drained, "the tick never drained the mark"
-      refute Timer.armed?(drained.timers, :tick), "the tick re-armed with nothing dirty"
+      assert %{dirty_set: dirty, timers: timers} = :sys.get_state(batcher)
+      assert dirty == MapSet.new() and timers == %{}
     end
 
-    test "a forget or flush that empties the set disarms it; an unreachable writer keeps it" do
-      id = TestHelpers.sample_cell_id("flushed")
-      {:ok, srv} = Supervisor.find_or_start(id)
-      batcher = idle_batcher()
+    # fails when: each queued mark becomes its own round of asks.
+    test "marks queued while the batcher is busy join one round" do
+      batcher = start_batcher(0)
+
+      Telemetry.capture([:flezha, :state, :fsync, :tick],
+        as: :round,
+        filter: fn _ -> self() == batcher end
+      )
+
+      :sys.suspend(batcher)
+
+      for i <- 1..500,
+          do: FsyncBatcher.mark_dirty(TestHelpers.sample_cell_id("burst_#{i}"), batcher)
+
+      :sys.resume(batcher)
+
+      assert FsyncBatcher.dirty_set(batcher) == MapSet.new()
+      assert_received {:round, %{count: 500}, _}
+      refute_received {:round, _, _}
+    end
+
+    # fails when: a round starts inside the floor, or the marks made inside it
+    # are asked more than once at its end.
+    test "a floor spaces rounds; marks inside it join the round at its end" do
+      id = fake_writer("floor")
+      batcher = start_batcher(300)
+      assert_receive {:"$gen_cast", :fsync}, 1_000
+      %{last_round_at: started} = :sys.get_state(batcher)
 
       FsyncBatcher.mark_dirty(id, batcher)
-      FsyncBatcher.forget(id, batcher)
-      refute tick_armed?(batcher), "a forget that emptied the set left the tick armed"
-
       FsyncBatcher.mark_dirty(id, batcher)
-      :ok = FsyncBatcher.flush_now(batcher)
-      refute tick_armed?(batcher), "a flush that emptied the set left the tick armed"
+      assert tick_armed?(batcher)
 
-      # The writer is gone while its Registry entry is kept, as in "a writer
-      # that refuses its fsync stays dirty for the next drain" above.
-      partition =
-        Process.whereis(Module.concat(Supervisor.registry_name(), "PIDPartition0"))
+      assert_receive {:"$gen_cast", :fsync}, 1_000
+      assert System.monotonic_time(:millisecond) - started >= 300
+      refute_receive {:"$gen_cast", :fsync}, 20
+      refute tick_armed?(batcher), "the timer re-armed with nothing dirty"
+    end
 
-      :sys.suspend(partition)
-      on_exit(fn -> :sys.resume(partition) end)
-      ref = Process.monitor(srv)
-      :ok = WalWriter.close(srv)
-      assert_receive {:DOWN, ^ref, :process, ^srv, _}, 1_000
+    # fails when: a writer a flush could not reach is dropped instead of
+    # being asked again.
+    test "a writer a flush could not reach is asked again" do
+      set_mimic_global_until_exit()
+      id = fake_writer("retry")
+      stub(WalWriter, :fsync, fn _pid -> {:error, {:wal_writer_unavailable, :timeout}} end)
+      batcher = start_batcher(300)
+      assert_receive {:"$gen_cast", :fsync}, 1_000
 
       FsyncBatcher.mark_dirty(id, batcher)
       :ok = FsyncBatcher.flush_now(batcher)
       assert MapSet.member?(FsyncBatcher.dirty_set(batcher), id)
-      assert tick_armed?(batcher), "a writer the flush could not reach lost its retry"
+
+      assert_receive {:"$gen_cast", :fsync}, 1_000
+      refute MapSet.member?(FsyncBatcher.dirty_set(batcher), id)
     end
 
-    test "a dormant mark waits for the rhythm the last tick set, not a whole interval" do
-      id = TestHelpers.sample_cell_id("rhythm")
-      batcher = idle_batcher()
+    # fails when: a writer whose mailbox is stuck delays another's ask.
+    test "a stuck writer does not hold the others' asks" do
+      stuck = TestHelpers.sample_cell_id("stuck_writer")
+      test_pid = self()
 
-      # {ms since the last tick, ms after that tick the next one falls due}
-      for {since, due} <- [{0, 1_000}, {300, 1_000}, {2_300, 3_000}] do
-        %{last_tick_at: last_tick} =
-          :sys.replace_state(batcher, fn state ->
-            %{state | last_tick_at: System.monotonic_time(:millisecond) - since}
-          end)
+      spawn_link(fn ->
+        {:ok, _} = Elixir.Registry.register(WriterRegistry.name(), stuck, nil)
+        send(test_pid, :registered)
+        Process.sleep(:infinity)
+      end)
 
-        FsyncBatcher.mark_dirty(id, batcher)
-        {earliest, latest} = tick_due(batcher)
+      assert_receive :registered
+      id = fake_writer("beside_stuck")
+      batcher = start_batcher(0)
+      assert_receive {:"$gen_cast", :fsync}, 1_000
 
-        assert earliest - last_tick <= due + 2 and latest - last_tick >= due - 1,
-               "#{since} ms after a tick, the next fell due #{earliest - last_tick}.." <>
-                 "#{latest - last_tick} ms after it, not #{due}"
+      FsyncBatcher.mark_dirty(stuck, batcher)
+      FsyncBatcher.mark_dirty(id, batcher)
+      assert_receive {:"$gen_cast", :fsync}, 1_000
+    end
 
-        FsyncBatcher.forget(id, batcher)
-      end
+    # fails when: a restarted batcher waits for a writer's next append.
+    test "a starting batcher asks every registered writer at once" do
+      _id = fake_writer("seeded")
+      _batcher = start_batcher(0)
+      assert_receive {:"$gen_cast", :fsync}, 1_000
+    end
+
+    # fails when: a writer marks on every append of a window, not on its first.
+    test "a writer marks once per sync window" do
+      id = TestHelpers.sample_cell_id("one_mark")
+      {:ok, srv} = Supervisor.find_or_start(id)
+      batcher = Process.whereis(FsyncBatcher)
+      :sys.suspend(batcher)
+      on_exit(fn -> if Process.alive?(batcher), do: :sys.resume(batcher) end)
+
+      for seq <- 0..9, do: :ok = WalWriter.append(srv, seq, TestHelpers.stub_header(), "x")
+
+      {:messages, queued} = Process.info(batcher, :messages)
+      assert Enum.count(queued, &(&1 == {:"$gen_cast", {:mark_dirty, id}})) == 1
+      :sys.resume(batcher)
+    end
+
+    # fails when: an input log marks on every write of a window, not on its first.
+    test "an input log marks once per sync window" do
+      class = "one_mark_il_" <> Integer.to_string(System.unique_integer([:positive]))
+      {:ok, 0} = InputLog.append(class, "first", %{"flz.msg_id" => "m-0"})
+      batcher = Process.whereis(FsyncBatcher)
+      :ok = FsyncBatcher.flush_now()
+      :sys.suspend(batcher)
+
+      on_exit(fn ->
+        if Process.alive?(batcher), do: :sys.resume(batcher)
+        TestHelpers.close_input_log(class)
+      end)
+
+      {:ok, log} = Supervisor.lookup({class, :input_log})
+
+      # One write per append: the log merges appends already queued.
+      requests =
+        Enum.reduce(1..10, :gen_server.reqids_new(), fn n, reqs ->
+          reqs = InputLog.append_async(class, "body", %{"flz.msg_id" => "m-#{n}"}, reqs, n)
+          _ = :sys.get_state(log)
+          reqs
+        end)
+
+      mark = {:"$gen_cast", {:mark_dirty, {class, :input_log}}}
+
+      assert wait_until(
+               fn ->
+                 {:messages, queued} = Process.info(batcher, :messages)
+                 mark in queued
+               end,
+               2_000
+             )
+
+      {:messages, queued} = Process.info(batcher, :messages)
+      assert Enum.count(queued, &(&1 == mark)) == 1
+      :sys.resume(batcher)
+
+      Enum.each(1..10, fn _ ->
+        assert {{:reply, {:ok, _}}, _label, _} =
+                 :gen_server.receive_response(requests, 5_000, true)
+      end)
     end
   end
 
@@ -304,30 +376,20 @@ defmodule Flezha.State.FsyncBatcherTest do
     GenServer.stop(batcher)
   end
 
-  # An isolated batcher with nothing dirty: it seeds itself with every writer on
-  # the node, and arms its tick for them, so those are forgotten. The long
-  # interval keeps its tick from firing between two reads of its state.
-  defp idle_batcher() do
-    {:ok, batcher} = GenServer.start_link(FsyncBatcher, interval_ms: 1000)
-    seeded = FsyncBatcher.dirty_set(batcher)
-
-    assert tick_armed?(batcher) == MapSet.size(seeded) > 0,
-           "a started batcher seeded with #{MapSet.size(seeded)} writer(s) armed the wrong tick"
-
-    for writer <- seeded, do: FsyncBatcher.forget(writer, batcher)
+  # An isolated batcher whose rounds are at least `floor` ms apart.
+  defp start_batcher(floor) do
+    {:ok, batcher} = GenServer.start_link(FsyncBatcher, interval_ms: floor)
     batcher
   end
 
-  defp tick_armed?(batcher), do: Timer.armed?(:sys.get_state(batcher).timers, :tick)
-
-  # When the armed tick falls due, bracketed by the clock reads either side of
-  # reading the timer.
-  defp tick_due(batcher) do
-    {ref, :tick} = :sys.get_state(batcher).timers.tick
-    before = System.monotonic_time(:millisecond)
-    left = Process.read_timer(ref)
-    {before + left, System.monotonic_time(:millisecond) + left}
+  # The test process stands in for a writer: each ask arrives as a cast.
+  defp fake_writer(suffix) do
+    id = TestHelpers.sample_cell_id(suffix)
+    {:ok, _} = Elixir.Registry.register(WriterRegistry.name(), id, nil)
+    id
   end
+
+  defp tick_armed?(batcher), do: Timer.armed?(:sys.get_state(batcher).timers, :tick)
 
   # init/1 returns its validation error before name registration, so we can
   # exercise it without contending with the application-started instance.

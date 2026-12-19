@@ -32,7 +32,7 @@ the C ABI and where the code lives; the system-level picture is
 | `crates/flz_core/src/cell.rs`, `mailbox.rs` | `CellSlot`, bounded mailbox + inflight CAS, shared slot assembly |
 | `crates/flz_core/src/routing.rs`              | `enqueue` + overflow policies, consumer-edge delivery, entry-parse and edge ladders, end-of-slice broadcast |
 | `crates/flz_core/src/retry.rs`, `park.rs`     | The retry→park ladder: backoff computation, `RETRIES_TOTAL`, DLQ parks |
-| `crates/flz_core/src/flusher.rs`, `state_sink.rs`, `credit.rs`, `correction.rs`, `timer.rs`, `restore.rs`, `header.rs` | Durability: WAL framing + linger drain, the reliable output, credit windows, late-input machinery, timers, restore payloads, record headers |
+| `crates/flz_core/src/flusher.rs`, `state_sink.rs`, `credit.rs`, `correction.rs`, `timer.rs`, `restore.rs`, `header.rs` | Durability: WAL framing + the change-woken drain, the reliable output, credit windows, late-input machinery, timers, restore payloads, record headers |
 | `crates/flz_core/src/coordinator.rs`, `control_unit.rs`, `runner.rs`, `command/` | RunnerNode, wire readers, control channel + reconnect, one handler module per controller command |
 | `crates/flz_core/src/steps/`               | A steps instance's run: `instance.rs` (the pass sheet a journal resume fills), `run.rs` (the events that advance it), `commit.rs` (the barrier frames), `resume.rs` (the journal readers), `compensation.rs` (the undo plan), `spec.rs` (the spec/DAG kernel) |
 | `crates/flz_core_ffi/src/lib.rs`, `abi/`      | The context, and the `flz_core_*` C entry points in one `abi/` file per concern (crate types `cdylib`, `staticlib`, `rlib`) |
@@ -506,7 +506,7 @@ At runtime the full contract crosses the boundary:
 
 Two host-code-on-core-thread seams remain for the crate-consuming Rust host
 and are invisible to the C ABI: `TypedBuffer<S>` serializes `S::Change` on the
-flusher's linger thread, and erased entry parsers / edge closures evaluate on
+flusher thread, and erased entry parsers / edge closures evaluate on
 the wire-reader/routing thread. Both are the in-process forms of what the byte
 boundary removes for FFI hosts.
 

@@ -9,7 +9,7 @@ deployment so that a planned action loses nothing.
 
 Two things can be lost: a relay's **state**, and its **output**. The live
 copy of the state is in the cells on the relay's runner; it is copied to a
-log per cell on the controller, in batches about every 5 ms. Output is routed
+log per cell on the controller and synced as soon as the disk is free. Output is routed
 through the controller to its output plugins (Kafka, Postgres, HTTP, another relay).
 The core rule: **a graceful stop loses no state; a hard kill can lose the last
 few milliseconds of changes that were not yet on the controller's disk.**
@@ -106,11 +106,13 @@ hard kill, output can outlive the state that produced it (an output plugin holds
 slightly behind. A planned stop drains to zero loss; a relay that needs the
 gap closed declares `exactly: effectively_once`.
 
-**The sync window.** The controller syncs each cell's log to disk once per tick
-(`:agent_fsync_interval_ms`, 5 ms by default, running only while a log has
-unsynced records). Records written in the last tick can be lost on a hard
-kill; a lower interval narrows the window and costs I/O. Syncing per record is
-not supported for cell logs.
+**The sync window.** The controller syncs a cell's records as soon as the disk is
+free: a sync starts at once when none is running, and records written while one
+runs are taken by the next. Records not yet covered by a sync can be lost on a
+hard kill. On a disk that limits syncs per second, such as a cloud volume,
+`:agent_fsync_interval_ms` (0 by default, up to 1000) sets the least time between
+two rounds of syncs, which widens the window. Syncing per record is not
+supported for cell logs.
 
 **A damaged record is refused, not repaired.** A log is cut short only where it
 is provably a torn tail, as a crash in the middle of a write leaves, and that

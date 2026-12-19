@@ -4,6 +4,13 @@
 
 ### Changed
 
+- **Breaking, defaults:** a record no longer waits on two clocks before it is durable. The
+  controller syncs a Cell's log as soon as the disk is free (one sync at a time per log, and
+  what is written meanwhile joins the next one), and a runner's flusher ships a Cell's changes
+  as soon as it records one, draining only the Cells that changed. `:agent_fsync_interval_ms`
+  now defaults to 0 and is the least time between two rounds of syncs (0 to 1000), for disks
+  that limit syncs per second; `FLEZHA_FLUSH_LINGER_MS` now defaults to 0 and is the least
+  time between two flusher passes. Set either back to 5 for the old batching.
 - **Breaking, on disk:** a controller keeps every Cell's records, and every steps instance's
   task journal, in a few shared logs under `<state_root>/_log/` instead of one file per Cell, so
   a sync costs one `fdatasync` per log however many Cells it covers. A compaction, a correction's

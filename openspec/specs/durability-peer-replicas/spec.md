@@ -30,8 +30,9 @@ than `0` or `1` SHALL refuse the boot, naming the variable.
 
 ### Requirement: The owner streams synced WAL bytes to the replica in the background
 
-On each fsync tick, the owner SHALL send each replica node the bytes its replicated writers
-synced since the last bytes sent, with their offsets, in one message per replica node. A Cell's
+After each sync, the owner SHALL send each replica node the bytes its replicated writers
+synced since the last bytes sent, with their offsets, in one message per replica node for every
+reference synced meanwhile. A Cell's
 bytes SHALL be its records as `RecordFrame` bytes (`Flezha.State.Ref.records/1`), at their offset
 in those records; an input log's or effects log's SHALL be its file's. Only bytes covered by a
 completed sync SHALL be sent. No acknowledgement, credit or
@@ -41,7 +42,7 @@ owner. The replica SHALL write the bytes at their offsets in its copy's files an
 #### Scenario: A synced append reaches the replica
 
 - **WHEN** a replicated Cell appends and syncs a record
-- **THEN** the replica's copy of that Cell's WAL SHALL hold the same bytes at the same offset after the next tick
+- **THEN** the replica's copy of that Cell's WAL SHALL hold the same bytes at the same offset after that sync, with no further write
 
 #### Scenario: Unsynced bytes stay on the owner
 

@@ -194,7 +194,7 @@ queues a ping, stop, park or compaction behind disk I/O. Each step of the path:
 | Step | Where | Rule |
 | --- | --- | --- |
 | records | `Commits` | before a `task_committed` or `compensated` entry, `WalWriter.await_durable_async/4` for every named `{cell, seq}` on its Cell's writer; a refusal, an unreachable writer or the ack timeout fails the barrier with `record_not_durable: <cell> seq=<n>`, and a re-sent barrier whose first copy still waits joins that wait |
-| append | `Commits` | once every named record is durable, `TaskJournal.append_async/4` with `sync: :batched`, answered when the `FsyncBatcher` tick, a prefix cut or a clean close syncs the batch; no wait blocks the process |
+| append | `Commits` | once every named record is durable, `TaskJournal.append_async/4` with `sync: :batched`, answered when the `FsyncBatcher`'s ask, a prefix cut or a clean close syncs the batch; no wait blocks the process |
 | identity | journal writer | the 16-byte header `[epoch u32][type u8][task_idx u16][iter u32]` is the dedup key |
 | remote | before the ack | under `durable: remote`, `DurabilityTier.commit_sync/1` ships the journal suffix to the remote tier first |
 | ack | the channel | `TaskCommitResponse` or `IterCommitResponse` under the request's `reference_id`; a non-empty `error` (a write failure, `{:oversized_handoff, size, max}`) ends the run; `record_not_durable` is re-sent after a back-off while sends remain |

@@ -215,7 +215,7 @@ The resolved value SHALL be bound to the `RelayInstance` and SHALL be propagated
 - **THEN** the running `RelayInstance` SHALL continue with `keeps_state = true`; the new value SHALL take effect only after `stop_relay(instance_id)` and a subsequent `start_relay(...)` invocation
 
 ### Requirement: Per-Cell flush buffer registered for non-NoChange Tasklets
-The Rust SDK's `CellSlot` SHALL hold a type-erased flush buffer (`Arc<Mutex<Box<dyn FlushableBuffer>>>`) for any Cell whose Tasklet's `Change` type is not `NoChange`. The buffer SHALL be a `Vec<S::Change>` initially empty; `ctx.change(...)` SHALL push onto it. The per-process flusher SHALL acquire the Mutex on each linger tick to drain the buffer.
+The Rust SDK's `CellSlot` SHALL hold a type-erased flush buffer (`Arc<FlushBuffer>`, a `Mutex<Box<dyn FlushableBuffer>>` whose lock release queues the Cell for the flusher) for any Cell whose Tasklet's `Change` type is not `NoChange`. The buffer SHALL be a `Vec<S::Change>` initially empty; `ctx.change(...)` SHALL push onto it. The per-process flusher SHALL acquire the Mutex to drain the buffer on the flusher iteration that follows a release of its lock that left something to drain.
 
 For Cells whose Tasklet's `Change == NoChange`, the runtime SHALL NOT allocate a flush buffer or register the Cell with the flusher.
 

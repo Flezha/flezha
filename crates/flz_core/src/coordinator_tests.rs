@@ -337,7 +337,7 @@ fn parked_under_buffer(slot: &Arc<crate::cell::CellSlot>) -> std::sync::mpsc::Re
     let (freed_tx, freed) = std::sync::mpsc::channel();
     let holder = Arc::clone(slot);
     thread::spawn(move || {
-        let _buffer = crate::util::LockRecover::lock_recover(&*holder.flush_buffer);
+        let _buffer = holder.flush_buffer.lock_recover();
         locked_tx.send(()).expect("the test waits");
         crate::credit::global().acquire(1);
         freed_tx.send(()).expect("the test waits");
@@ -510,7 +510,7 @@ fn a_move_hands_over_a_seq_above_what_the_source_drains_as_it_stops() {
     let mut node = RunnerNode::new("test-ns".to_string());
     let (_cell_id, slot) = bound_cell(&mut node);
     {
-        let mut buffer = crate::util::LockRecover::lock_recover(&*slot.flush_buffer);
+        let mut buffer = slot.flush_buffer.lock_recover();
         let bytes = buffer
             .as_any_mut()
             .downcast_mut::<crate::host::BytesBuffer>()

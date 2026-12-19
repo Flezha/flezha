@@ -19,8 +19,7 @@ through the per-Cell flush buffer. `NoChange` (Rust, uninhabited) and a `Void` s
 Tasklet out: the runtime detects it and registers nothing with the flusher. Rust reads the clock
 off the tasklet, a written `event_time` or `logical_clock` on `#[flezha::tasklet]`; Java off the
 class, a written `eventTime(input)` or `@Tasklet.Spec(logicalClock = true)`. Coalescing
-collapses Changes sharing a `coalesce_key()` within one linger window to the most recent record
-at drain time.
+collapses Changes sharing a `coalesce_key()` that one drain takes to the most recent record.
 
 Timers are folded state: registrations, cancellations and firings are records in the
 Cell's own change log (`format_id = 3` timer-ops records, or the `timers` field of an
@@ -31,8 +30,12 @@ a compaction re-states the full set after the snapshot seq so truncation cannot 
 ### The flusher lives in the core
 
 `flz_core` owns one flush thread per process, started lazily on the first registration of a
-Tasklet that keeps state. Every linger tick (`FLEZHA_FLUSH_LINGER_MS`, default 5) it drains
-each registered Cell's buffer, coalesces, stamps the 16-byte header and ships the frames.
+Tasklet that keeps state. It sleeps until a Cell's buffer takes something: the release of the
+buffer lock that leaves something to drain queues that Cell once (`FlushBuffer`), and the
+thread drains only the queued Cells, coalesces, stamps the 16-byte header and ships the
+frames. A move of an instance's processed prefix wakes it too, so a marker an input with no
+record moved still goes out. `FLEZHA_FLUSH_LINGER_MS` (default 0) is the least time between
+the starts of two passes, for a deployment that wants bigger frames.
 Rust pushes typed Changes into the buffer directly; Java has no flusher of its own — its
 Kryo-encoded change bytes ride the activation result into the core, so a long invocation (a
 GC pause included) delays its records: the durability bound is a guideline, not a hard cap.

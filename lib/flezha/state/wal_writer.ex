@@ -7,8 +7,8 @@ defmodule Flezha.State.WalWriter do
   layout and its crc; nothing here restates either.
 
   A sync is decoupled from append: the writer registers as dirty with
-  `Flezha.State.FsyncBatcher`, whose tick has it ask its stripe for a sync;
-  every writer asking at once shares the stripe's one `fdatasync`. High-watermark crossings emit a telemetry event
+  `Flezha.State.FsyncBatcher`, which has it ask its stripe for a sync at once;
+  every writer asking while the stripe syncs shares its next `fdatasync`. High-watermark crossings emit a telemetry event
   (`[:flezha, :state, :wal, :backpressure]`) that section-9 wiring picks
   up to ship the wire-level `CellMailboxStatus`.
   """
@@ -100,7 +100,7 @@ defmodule Flezha.State.WalWriter do
   @spec fsync(GenServer.server()) :: :ok
   def fsync(server), do: call(server, :fsync)
 
-  @doc "Fire-and-forget `fsync/1`: how the batcher's tick syncs every dirty writer at once."
+  @doc "Fire-and-forget `fsync/1`: how the batcher has a dirty writer sync."
   @spec fsync_async(GenServer.server()) :: :ok
   def fsync_async(server), do: GenServer.cast(server, :fsync)
 
@@ -113,8 +113,8 @@ defmodule Flezha.State.WalWriter do
 
   `sync: :sync` (the default) fsyncs before answering. `sync: :batched` marks
   the writer dirty and answers when the batch that holds the record has synced
-  — the `FsyncBatcher` tick, a prefix cut, or a clean close — so every append
-  that lands in one tick shares one fsync, and the reply is never earlier than
+  — the `FsyncBatcher`'s ask, a prefix cut, or a clean close — so every append
+  that lands before the stripe syncs shares one fsync, and the reply is never earlier than
   the sync. A writer that dies in between never answers, which fails the
   caller's call (or its `send_request`, see `append_next_async/6`); a refused
   write or sync answers `{:error, {:wal_writer_unavailable, reason}}`.

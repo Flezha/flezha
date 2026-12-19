@@ -297,8 +297,8 @@ defmodule Flezha.State.InputLog.Server do
     end
   end
 
-  # The batcher's tick: the companion syncs, then answers every append the
-  # sync made durable, while this loop keeps appending. A tick after a refused
+  # The batcher's ask: the companion syncs, then answers every append the
+  # sync made durable, while this loop keeps appending. An ask after a refused
   # write with a record written since ends the episode.
   def handle_cast(:fsync, %{disk_refused: reason, dirty: true} = state) when reason != nil do
     Logger.warning("[input_log] relay=#{state.relay_class}: the disk takes writes again")
@@ -506,7 +506,7 @@ defmodule Flezha.State.InputLog.Server do
 
   defp park(state, append), do: %{state | waiters: :queue.in(append, state.waiters)}
 
-  # An answer leaves once the records it names are synced: owed to the next tick
+  # An answer leaves once the records it names are synced: owed to the next ask
   # while anything written is unsynced, else handed to the companion, which
   # sends it behind the sync already in flight. `answers` are newest first.
   defp owe(state, []), do: state
@@ -522,7 +522,7 @@ defmodule Flezha.State.InputLog.Server do
   defp flush_records(state, iodata, answers) do
     case :file.write(state.file_handle, iodata) do
       :ok ->
-        FsyncBatcher.mark_dirty({state.relay_class, :input_log})
+        if not state.dirty, do: FsyncBatcher.mark_dirty({state.relay_class, :input_log})
         owe(%{state | dirty: true}, answers)
 
       {:error, reason} ->

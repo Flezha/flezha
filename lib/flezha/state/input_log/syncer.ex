@@ -5,6 +5,7 @@ defmodule Flezha.State.InputLog.Syncer do
   """
 
   alias Flezha.State.Replica
+  alias Flezha.State.Replica.Sender
 
   @doc """
   Start the companion on `path`, `relay_class`'s input log, linked to the
@@ -27,7 +28,7 @@ defmodule Flezha.State.InputLog.Syncer do
   defp syncer_loop(class, fh, effects, log) do
     receive do
       {:sync, answers} ->
-        # A backlog of ticks is one sync: datasync covers every write before it.
+        # A backlog of asks is one sync: datasync covers every write before it.
         answers = drain_syncs([answers])
         syncer_loop(class, fh, effects, sync({:input_log, class}, fh, answers, answers, log))
 
@@ -78,7 +79,7 @@ defmodule Flezha.State.InputLog.Syncer do
     case :file.datasync(fh) do
       :ok ->
         answer(answers)
-        with {:ok, synced} <- length, do: Replica.publish(ref, synced, fh)
+        with {:ok, synced} <- length, do: Sender.publish(ref, synced, fh)
         log
 
       {:error, reason} ->

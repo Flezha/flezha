@@ -5,12 +5,12 @@
 //! only bodies it can decode at its own version or migrate from a named one.
 
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, MutexGuard};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::cell::CellSlot;
 use crate::error::{Code, Error};
-use crate::flusher::FlushableBuffer;
+use crate::flusher::FlushGuard;
 use crate::header::{RestoreError, SchemaDecision};
 use crate::restore::{RestoreInitPayload, RestoreOutcome};
 use crate::schema::{self, TimerOp};
@@ -121,10 +121,7 @@ pub(super) fn restore_fold_exclusive(
 /// buffer lock a parked drain would hold; refused while a retried attempt
 /// holds changes no record can carry yet: a cut would hold them under the
 /// last shipped offset, and the re-run input would apply them twice.
-pub(crate) fn ship_to_cut(
-    slot: &CellSlot,
-    wait: Duration,
-) -> Result<MutexGuard<'_, Box<dyn FlushableBuffer>>, Error> {
+pub(crate) fn ship_to_cut(slot: &CellSlot, wait: Duration) -> Result<FlushGuard<'_>, Error> {
     if !crate::credit::global().await_room(wait) {
         return Err(cell_busy(
             slot,

@@ -109,18 +109,17 @@ defmodule FlezhaTest.State.ReplicaTest do
       %{sender: sender, wal: TestHelpers.records!(ctx.cell)}
     end
 
-    # fails when: bytes past the published synced length leave the owner, or
-    # a repeat does not continue from the offset already sent.
+    # fails when: bytes past the published synced length leave the owner, a
+    # publish does not hand its reference to the sender, or a repeat does not
+    # continue from the offset already sent.
     test "sends only synced bytes, a new reference whole and then from its offset", ctx do
       synced = byte_size(TestHelpers.wal_records(0..1))
-      Replica.publish(ctx.ref, synced, :handle)
-      Sender.synced([ctx.cell])
+      Sender.publish(ctx.ref, synced, :handle)
 
       assert_receive {:replica_batch, _, _, [{:pull, "_system", ref, ^synced}]}, 5_000
       assert ref == ctx.ref
 
-      Replica.publish(ctx.ref, byte_size(ctx.wal), :handle)
-      Sender.synced([ctx.cell])
+      Sender.publish(ctx.ref, byte_size(ctx.wal), :handle)
 
       assert_receive {:replica_batch, _, _, [{:append, "_system", _ref, ^synced, bytes}]}, 5_000
       assert bytes == binary_part(ctx.wal, synced, byte_size(ctx.wal) - synced)
@@ -129,12 +128,10 @@ defmodule FlezhaTest.State.ReplicaTest do
 
     # fails when: a rewritten file is streamed at offsets that named the old one.
     test "pulls a rewritten reference whole", ctx do
-      Replica.publish(ctx.ref, 10, :before)
-      Sender.synced([ctx.cell])
+      Sender.publish(ctx.ref, 10, :before)
       assert_receive {:replica_batch, _, _, [{:pull, _, _, 10}]}, 5_000
 
-      Replica.publish(ctx.ref, 20, :after_a_cut)
-      Sender.synced([ctx.cell])
+      Sender.publish(ctx.ref, 20, :after_a_cut)
       assert_receive {:replica_batch, _, _, [{:pull, _, _, 20}]}, 5_000
     end
 
@@ -143,8 +140,7 @@ defmodule FlezhaTest.State.ReplicaTest do
     test "keeps only an offset for an unreachable replica, whose lag grows", ctx do
       down = :"down@replica.test"
       stub(Replica, :replica_of, fn _class, _namespace -> down end)
-      Replica.publish(ctx.ref, byte_size(ctx.wal), :handle)
-      Sender.synced([ctx.cell])
+      Sender.publish(ctx.ref, byte_size(ctx.wal), :handle)
 
       refute_receive {:replica_batch, _, _, _}, 50
       state = :sys.get_state(ctx.sender)
@@ -164,7 +160,7 @@ defmodule FlezhaTest.State.ReplicaTest do
       stub(Replica, :replica_of, fn _class, _namespace -> down end)
       stub(ClassRegistry, :persistent?, fn _class -> true end)
       stub(ClassRegistry, :running, fn -> [ctx.class] end)
-      Replica.publish(ctx.ref, byte_size(ctx.wal), :handle)
+      Sender.publish(ctx.ref, byte_size(ctx.wal), :handle)
 
       send(ctx.sender, :sweep)
       assert Map.has_key?(:sys.get_state(ctx.sender).nodes, down)

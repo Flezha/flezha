@@ -11,9 +11,7 @@ guard, sticky per-Cell ordering on a worker pool that grows under starvation, a 
 dispatch overhead, reconnects, restore and compaction handling, and the per-Cell flusher's drain. It
 also exports the default tracing directives for every diagnostic target the SDK emits on, with an
 opt-in subscriber installer, and a public tasklet test harness.
-
 ## Requirements
-
 ### Requirement: Sticky Per-Cell Ordering Under ThreadPool Dispatch
 
 Under the SDK's ThreadPool dispatch (the only dispatch mode in v1; see the REMOVED requirement below), the Rust SDK SHALL guarantee that for any single `(relay_instance, tasklet, cell)` triple, two invocations of that Tasklet's `run(...)` method on that Cell never execute concurrently, and invocations observe their inputs in the exact order those inputs were enqueued onto the Cell's mailbox. This invariant MUST hold regardless of worker-pool size, number of concurrent Relay instances, number of Cells per Tasklet, or transport (UDS/QUIC).
@@ -127,7 +125,7 @@ Every `CommandRequest` variant that survives the cutover (`AssignRunnerId`, `Con
 
 The Rust SDK SHALL spawn at most one `CellFlusher` OS thread per process. The thread SHALL be lazy-initialized via `OnceLock` on the first `FlezhaRunner::register_factory(relay)` call that declares a Tasklet with a non-`NoChange` Change type. Programs that declare only `NoChange` Tasklets SHALL NOT spawn a flusher thread.
 
-The flusher SHALL run an infinite loop that on each iteration: (a) sleeps for `linger_ms` milliseconds (default 5; configurable via env var `FLEZHA_FLUSH_LINGER_MS`); (b) iterates the registered Cells; (c) for each Cell, attempts to acquire the buffer's `Mutex`, and on success calls `FlushableBuffer::drain_to_frames` which: applies coalescing, builds wire frames, releases the lock; (d) for each frame, invokes the Cell's `send_frame` function pointer.
+A release of a Cell's buffer lock that leaves something to drain (a change, a record or a hold) SHALL queue that Cell's entry once, until the drain that takes it, and wake the flusher; the drain SHALL clear that mark before it locks the buffer, so a change made during the drain queues the Cell again. The flusher SHALL run an infinite loop that on each iteration: (a) waits until at least one entry is queued or an instance's processed prefix moved, and, when `linger_ms` is above 0 (default 0; configurable via env var `FLEZHA_FLUSH_LINGER_MS`), no sooner than `linger_ms` after the previous iteration began; (b) takes every queued entry; (c) for each taken Cell, locks the buffer's `Mutex` and calls `FlushableBuffer::drain_to_frames` which: applies coalescing, builds wire frames, releases the lock; (d) for each frame, invokes the Cell's `send_frame` function pointer; (e) reports the watched processed prefixes, and when the wire refuses a marker, tries again after a short pause. A Cell that buffered nothing SHALL cost an iteration nothing. A Cell skipped because it owes an undelivered push SHALL be queued again when that push lands.
 
 #### Scenario: NoChange-only program does not spawn flusher
 
@@ -138,6 +136,34 @@ The flusher SHALL run an infinite loop that on each iteration: (a) sleeps for `l
 
 - **WHEN** a Rust process calls `.register_factory(R)` for a Relay containing a Tasklet with `Change = MyChange`
 - **THEN** exactly one OS thread named `flezha-flusher` SHALL be spawned for the lifetime of the process
+
+#### Scenario: A single change ships without waiting for a linger
+
+- **GIVEN** `FLEZHA_FLUSH_LINGER_MS` unset and an idle flusher
+- **WHEN** one Cell records one change
+- **THEN** the flusher SHALL wake and send that Cell's frame without a sleep in between
+
+#### Scenario: An iteration touches only Cells that changed
+
+- **GIVEN** 100 000 registered Cells of which 3 recorded a change
+- **WHEN** the flusher runs one iteration
+- **THEN** it SHALL take exactly those 3 Cells, each once
+
+#### Scenario: A linger spaces iterations
+
+- **GIVEN** `FLEZHA_FLUSH_LINGER_MS` above 0
+- **WHEN** a Cell records a change, ships it, and records another
+- **THEN** the second SHALL ship no sooner than the linger after the first woke the flusher
+
+#### Scenario: A prefix move with no record is reported
+
+- **WHEN** an input whose instance's prefix is watched settles into no record and its hold is released
+- **THEN** the flusher SHALL wake and report the moved prefix, and SHALL send a marker the wire refused again with no further move
+
+#### Scenario: No change is left behind under concurrent pushes
+
+- **WHEN** many threads push changes to many Cells while the flusher drains
+- **THEN** every pushed change SHALL be sent exactly once, under a seq from its Cell's counter
 
 ### Requirement: Toggle-aware drain semantics for keeps_state = false
 
@@ -1021,3 +1047,4 @@ rather than an omission nobody has noticed.
 
 - **WHEN** a veneer host built on `flz_core_ffi` is examined for a tracing subscriber
 - **THEN** the repository SHALL state whether that host installs one and why
+

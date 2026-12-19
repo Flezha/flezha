@@ -102,7 +102,7 @@ at the log's tail.
 | `Flezha.State.Supervisor` | `DynamicSupervisor` for per-Cell `WalWriter`s plus the `WriterRegistry` process registry: `find_or_start/1`, `delete_cell/1`, `registered_ids/0`. Creates the claims, watermark and `ClassRegistry` tables so they outlive any one process. |
 | `Flezha.State.WalWriter` | One GenServer per Cell: WAL handle, seq accounting, dedup, credit attribution, outbox cursors, owner fence and baseline logic. |
 | `Flezha.State.RecordLog` / `SeqIndex` | Append/read for the reserved journal over `WalWriter.append_next/3` (assigns the seq, writes and fsyncs in one call); the sparse seq→position index (one sample per 256 records, pure — no file I/O) shared by the WAL writer and the input log so a prefix cut copies the tail as bytes. |
-| `Flezha.State.FsyncBatcher` | One shared GenServer casting `:fsync` to every dirty writer per tick. |
+| `Flezha.State.FsyncBatcher` | One shared GenServer casting `:fsync` to every dirty writer as soon as it marks itself. |
 | `Flezha.State.Snapshot` | Snapshot file lifecycle (`.tmp → fsync → rename → truncate`). |
 | `Flezha.State.Lineage` | A Cell's two small records: the dedup file (`last_persisted_seq`, `outbox_flushed_seq`, `epoch`, and `folded_offset`, the highest consumed offset of the records a prefix cut dropped; advanced at fsync cadence, the cursors repaired at boot from the WAL scan) and the lineage file, the home of the epoch and the folded offset (`read/1`, `progress/1`, `dedup/1`, `put/2`, `put_dedup/2`). |
 | `Flezha.State.Outbox` | The delivery-confirmation seam (`dispatch/2`, `token/2,3`, `hold/1`, `settled/1`, `confirm/1`, `park/4`). The owner is always the Cell's writer, for a flow relay Cell and a steps relay Cell alike: a flow relay's entry is committed by its record's fsync, a steps relay's is held until a durable stage marker names its record (`commit_unit: :stage`, read at boot from the class registry). |
@@ -374,17 +374,21 @@ leftover `.wal`'s import, the tail read from the log's index) runs in `handle_co
 — processed before any queued message, so appends arriving during it wait in the writer's
 mailbox, never the channel's.
 
-A writer casts `FsyncBatcher.mark_dirty/1` once per fsync window (the first append after a drain);
-each tick casts `:fsync` to every dirty writer, so writers sync concurrently and one writer behind
-a deep mailbox delays no sibling's durability. `flush_now/0` and `flush_all/0` call instead, and a
-writer that does not confirm stays dirty. A (re)started batcher seeds its dirty set from
-`Supervisor.registered_ids/0`. The tick is `:agent_fsync_interval_ms` (default 5 ms, legal range
-`[1, 1000]`; out of range fails `init/1` with `{:interval_out_of_range, ...}`) and emits
-`[:flezha, :state, :fsync, :tick]`. It is armed only while a writer is dirty, so an idle batcher
-never wakes: a mark that finds none armed arms it for the next point of the last tick's rhythm,
-never sooner than one interval after that tick, a mark on an armed tick leaves it alone, and a
-drain, flush or `forget` that leaves nothing dirty leaves no tick armed. The input log syncs on a
-linked companion handle so the sync never sits in its append loop.
+A writer casts `FsyncBatcher.mark_dirty/1` once per sync window (the first append after it asked
+for a sync), and the batcher casts `:fsync` back at once, together with every mark already in its
+mailbox (one round), so writers sync concurrently and one writer behind a deep mailbox delays no
+sibling's durability. The writer asks its stripe; the stripe's thread runs one sync at a time and
+every request that reaches it during a sync is answered by the next, so batches grow with load
+and an idle record waits for one sync. An input log's companion merges a backlog of requests the
+same way. `flush_now/0` and `flush_all/0` call instead, and a writer that does not confirm stays
+dirty for the next round. A (re)started batcher asks every writer in
+`Supervisor.registered_ids/0`. `:agent_fsync_interval_ms` (default 0, legal range `[0, 1000]`; out
+of range fails `init/1` with `{:interval_out_of_range, ...}`) is the least time between two rounds:
+a mark inside it arms one timer for the round at its end, and later marks join that round. At 0
+no timer is ever armed, so an idle batcher never wakes. Each round emits
+`[:flezha, :state, :fsync, :tick]`. The input log syncs on a linked companion handle so the sync
+never sits in its append loop. A writer publishes each synced length through
+`Replica.Sender.publish/3`, which hands the reference to the sender after the sync, not before.
 
 ## Snapshot lifecycle
 
@@ -745,7 +749,7 @@ writes. The boot refuses a key no row reads and a value its row's type refuses
 | Key | Default | Meaning |
 |---|---|---|
 | `:state_root` | `FLEZHA_STATE_DIR`, else `"storage/app/state"` | Root for every durable file. |
-| `:agent_fsync_interval_ms` | `5` | `FsyncBatcher` tick; range `[1, 1000]`. |
+| `:agent_fsync_interval_ms` | `0` | Least time between two `FsyncBatcher` rounds; range `[0, 1000]`. |
 | `:wal_high_watermark_bytes` | `16 * 1024 * 1024` | Soft watermark: status flags, default credit window, live-read ceiling, journal entry bound. |
 | `:wal_low_watermark_bytes` | `high / 2` | Status-flag release. |
 | `:wal_hard_watermark_bytes` | `high * 4` | Hard un-fsynced-bytes bound; past it `append_async` sheds. |

@@ -62,7 +62,7 @@ What each variable does is below; the type and default of every one is in
 | `FLEZHA_DROP_NOTHING_NONPARKING` | bool | `false` |
 | `FLEZHA_EFFECT_MAX_BYTES` | int | `4194304` |
 | `FLEZHA_FLUSH_BEFORE_EMIT` | bool | `true` |
-| `FLEZHA_FLUSH_LINGER_MS` | ms | `5` |
+| `FLEZHA_FLUSH_LINGER_MS` | ms | `0` |
 | `FLEZHA_LOG_LEVEL` | one of `debug`, `info`, `warn`, `error` | `info (controller), warn (runner)` |
 | `FLEZHA_MAILBOX_CAPACITY` | positive_int | `1024` |
 | `FLEZHA_MAX_ACTIVATIONS` | positive_int | unset |

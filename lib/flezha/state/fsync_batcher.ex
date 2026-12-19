@@ -1,36 +1,34 @@
 defmodule Flezha.State.FsyncBatcher do
   @moduledoc """
-  Single shared `GenServer` that drives `:file.datasync/1` across every dirty
-  `WalWriter` on a configurable cadence.
+  Single shared `GenServer` that has every dirty writer (`WalWriter`, input
+  log) sync as soon as it can.
 
-  Writers cast `mark_dirty/1` on the first append of an fsync window; the tick
-  casts one `:fsync` to every dirty writer, so they sync in their own processes
-  and a writer behind a deep mailbox delays no one else's durability. Default
-  tick interval is `5 ms`, giving <=10 ms total durability when paired with the
-  SDK flusher's 5 ms linger.
+  Writers cast `mark_dirty/1` on the first append of a sync window, and the
+  batcher casts `:fsync` to them at once, so they sync in their own processes
+  and a writer behind a deep mailbox delays no one else's durability. Where a
+  sync runs (a `Flezha.State.CellLog` stripe, an input log's syncer), every
+  request that arrives while one is in progress joins the next: batches grow
+  with load, and an idle record waits for one sync, never for a clock.
 
-  The tick is armed exactly while something is dirty, so an idle batcher never
-  wakes. A mark that finds it idle arms the tick for the next point of the
-  rhythm the last tick set, one interval apart, so the tick falls due no later
-  than a tick that had kept running would have.
+  `:agent_fsync_interval_ms` (default 0, legal range `[0, 1000]`, validated at
+  `init/1`) is the least time between two rounds of asks, for disks that
+  limit syncs per second: a mark inside it waits for the round at its end. At
+  0 no timer is ever armed.
 
-  A (re)started batcher seeds its dirty set with every registered writer: a
-  writer marks once per window, so a dirty set lost with a crashed batcher would
-  otherwise never be rebuilt.
-
-  Validates `:flezha, :agent_fsync_interval_ms` at `init/1`. Legal range `[1,
-  1000]`; out-of-range values prevent the batcher from booting.
+  A (re)started batcher asks every registered writer: a writer marks once per
+  window, so a dirty set lost with a crashed batcher would otherwise never be
+  rebuilt.
   """
 
   use GenServer
   use Flezha.Process.Timer, keys: [:tick]
 
   alias Flezha.Config.Durations
-  alias Flezha.State.{Replica, WalWriter, WriterRegistry}
+  alias Flezha.State.{WalWriter, WriterRegistry}
 
-  # `last_tick_at`: monotonic ms the tick's rhythm counts from, the last tick or
-  # the start. `replicas?`: whether each tick's writers go to `Replica.Sender`.
-  defstruct [:dirty_set, :tick_interval_ms, :last_tick_at, replicas?: false, timers: %{}]
+  # `dirty_set`: writers marked and not yet asked, which only a floor or a
+  # flush the writer did not confirm holds for longer than one message.
+  defstruct [:dirty_set, :floor_ms, :last_round_at, timers: %{}]
 
   # ---------- Public API ----------
 
@@ -38,8 +36,7 @@ defmodule Flezha.State.FsyncBatcher do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   end
 
-  # `server` defaults to the shared singleton; tests pass an isolated
-  # instance to assert coalescing without the 5 ms background tick.
+  # `server` defaults to the shared singleton; tests pass an isolated instance.
   @spec mark_dirty(tuple(), GenServer.server()) :: :ok
   def mark_dirty(cell_id, server \\ __MODULE__) do
     GenServer.cast(server, {:mark_dirty, cell_id})
@@ -47,8 +44,7 @@ defmodule Flezha.State.FsyncBatcher do
 
   @doc """
   Drop any pending dirty mark for `cell_id`. Called when a Cell
-  is hard-deleted so the next tick does not try to fsync a writer that is
-  being torn down.
+  is hard-deleted so no later round asks a writer that is being torn down.
   """
   @spec forget(tuple(), GenServer.server()) :: :ok
   def forget(cell_id, server \\ __MODULE__) do
@@ -56,8 +52,8 @@ defmodule Flezha.State.FsyncBatcher do
   end
 
   @doc """
-  Force an immediate tick, primarily for tests. Idempotent and safe
-  under load (a writer it could not reach keeps the next scheduled tick).
+  Sync every dirty writer now and wait for each, primarily for tests.
+  Idempotent and safe under load (a writer it could not reach is asked again).
   """
   @spec flush_now(GenServer.server()) :: :ok
   def flush_now(server \\ __MODULE__) do
@@ -112,16 +108,15 @@ defmodule Flezha.State.FsyncBatcher do
         {:ok,
          schedule(%__MODULE__{
            dirty_set: MapSet.new(WriterRegistry.registered_ids()),
-           tick_interval_ms: interval,
-           last_tick_at: now_ms(),
-           replicas?: Replica.enabled?()
+           floor_ms: interval
          })}
     end
   end
 
   @impl true
   def handle_cast({:mark_dirty, cell_id}, state) do
-    {:noreply, schedule(%{state | dirty_set: MapSet.put(state.dirty_set, cell_id)})}
+    {:noreply,
+     schedule(%{state | dirty_set: collect_marks(MapSet.put(state.dirty_set, cell_id))})}
   end
 
   def handle_cast({:forget, cell_id}, state) do
@@ -138,41 +133,41 @@ defmodule Flezha.State.FsyncBatcher do
   end
 
   @impl true
-  def handle_info(:tick, state) do
-    state = state |> timer_fired(:tick) |> drain(:cast)
-    {:noreply, schedule(%{state | last_tick_at: now_ms()})}
-  end
+  def handle_info(:tick, state), do: {:noreply, state |> timer_fired(:tick) |> drain(:cast)}
 
-  # A mark on an armed batcher leaves the tick alone: re-arming cancels, so a
-  # steady stream of marks would push the tick back for ever.
-  defp schedule(state) do
-    case {MapSet.size(state.dirty_set) == 0, timer_armed?(state, :tick)} do
-      {false, false} -> arm_timer(state, :tick, until_next_tick(state), :tick)
-      {true, true} -> cancel_timer(state, :tick)
-      _settled -> state
+  # Marks already queued join this round: one round per wake-up, not per mark.
+  defp collect_marks(dirty) do
+    receive do
+      {:"$gen_cast", {:mark_dirty, cell_id}} -> collect_marks(MapSet.put(dirty, cell_id))
+    after
+      0 -> dirty
     end
   end
 
-  # The next point of the last tick's rhythm, never sooner than one interval
-  # after that tick: a mark soon after a tick falls due where a re-armed tick
-  # would have, and a mark after a quiet spell falls due at the end of the
-  # current interval rather than a whole one later.
-  defp until_next_tick(%{last_tick_at: last_tick, tick_interval_ms: interval}) do
-    elapsed = now_ms() - last_tick
-    max(interval - elapsed, Integer.mod(-elapsed, interval))
+  # A mark on an armed batcher leaves the timer alone: re-arming cancels, so a
+  # steady stream of marks would push the round back for ever.
+  defp schedule(state) do
+    cond do
+      MapSet.size(state.dirty_set) == 0 -> cancel_timer(state, :tick)
+      timer_armed?(state, :tick) -> state
+      (wait = until_floor(state)) > 0 -> arm_timer(state, :tick, wait, :tick)
+      true -> drain(state, :cast)
+    end
   end
+
+  defp until_floor(%{floor_ms: 0}), do: 0
+  defp until_floor(%{last_round_at: nil}), do: 0
+  defp until_floor(%{floor_ms: floor, last_round_at: last}), do: max(last + floor - now_ms(), 0)
 
   defp now_ms(), do: System.monotonic_time(:millisecond)
 
-  # The tick casts; `flush_now`/`flush_all` call, because their callers need
+  # A round casts; `flush_now`/`flush_all` call, because their callers need
   # every sync done when they return.
   defp drain(state, mode) do
     count = MapSet.size(state.dirty_set)
 
-    # A writer that did not confirm its sync stays dirty for the next drain.
+    # A writer that did not confirm its sync stays dirty for the next round.
     still_dirty = unsynced(state.dirty_set, mode)
-
-    if count > 0 and state.replicas?, do: Replica.Sender.synced(state.dirty_set)
 
     # Only emit when work happened: a flush that found nothing carries no signal.
     if count > 0 do
@@ -183,7 +178,7 @@ defmodule Flezha.State.FsyncBatcher do
       )
     end
 
-    %{state | dirty_set: MapSet.new(still_dirty)}
+    %{state | dirty_set: MapSet.new(still_dirty), last_round_at: now_ms()}
   end
 
   # The cells whose sync was not confirmed. A call-mode drain syncs its
@@ -205,7 +200,7 @@ defmodule Flezha.State.FsyncBatcher do
     end
   end
 
-  # A cast reports nothing, so a tick can never observe a failed sync; a
+  # A cast reports nothing, so a round can never observe a failed sync; a
   # call-mode drain is what re-marks one.
   defp fsync(pid, :cast) do
     :ok = WalWriter.fsync_async(pid)
@@ -220,7 +215,7 @@ defmodule Flezha.State.FsyncBatcher do
         :synced
 
       # The writer could not be reached: gone, wedged or mid-restart, all of
-      # which the next drain may find healthy.
+      # which the next round may find healthy.
       {:error, {:wal_writer_unavailable, _reason}} ->
         :unreachable
 

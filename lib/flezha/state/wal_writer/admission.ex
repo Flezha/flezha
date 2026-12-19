@@ -17,7 +17,8 @@ defmodule Flezha.State.WalWriter.Admission do
 
   alias Flezha.Config.Durations
   alias Flezha.Convergence.Facts
-  alias Flezha.State.{Commands, Metrics, PersistenceResolver, Replica}
+  alias Flezha.State.{Commands, Metrics, PersistenceResolver}
+  alias Flezha.State.Replica.Sender
   alias Flezha.State.WalWriter.{RemoteGate, Settlement, State}
 
   @reservoir_capacity 1024
@@ -286,7 +287,7 @@ defmodule Flezha.State.WalWriter.Admission do
 
   # A batch asked before a cut or a rewind names bytes the Cell no longer holds.
   defp publish(%{published_as: name} = state, %{published_as: name} = batch) do
-    Replica.publish({:cell, state.cell_id}, batch.length, name)
+    Sender.publish({:cell, state.cell_id}, batch.length, name)
     state
   end
 

@@ -188,8 +188,8 @@ pub struct CellSlot {
     /// the wider "a round is scheduled or running".
     pub drain_active: AtomicBool,
     /// Locked by the dispatcher for the whole invocation and by the flusher
-    /// on every linger tick.
-    pub flush_buffer: Arc<Mutex<Box<dyn crate::flusher::FlushableBuffer>>>,
+    /// to drain it.
+    pub flush_buffer: Arc<crate::flusher::FlushBuffer>,
     pub keeps_state: bool,
     /// Per-Cell WAL seq, stamped into a frame before it reaches the sink so
     /// a frame buffered across a reconnect replays with its original seq.
@@ -288,7 +288,7 @@ impl CellSlot {
         let unflushed = !self
             .flush_buffer
             .try_lock()
-            .is_ok_and(|buffer| buffer.is_empty());
+            .is_some_and(|buffer| buffer.is_empty());
         let idle = !unflushed
             && self.replay_depth.load(Ordering::Acquire) == 0
             && self.deferred_live.lock_recover().is_empty()
@@ -383,6 +383,14 @@ impl CellSlot {
         self.replay_open.store(false, Ordering::Release);
     }
 
+    /// The Cell owes no push any more, so its held records may ship. Called
+    /// under `push_holdback`'s lock, or a push that saw the flag set could
+    /// append behind a list nobody drains again.
+    pub(crate) fn push_settled(&self) {
+        self.push_deferred.store(false, Ordering::Release);
+        self.flush_buffer.wake();
+    }
+
     /// Drop queued input only where the controller re-forwards it from a
     /// durable log (the effectively-once tier, a class that sleeps); anywhere
     /// else the mailbox is the input's only copy. Returns the count, added to
@@ -402,13 +410,11 @@ impl CellSlot {
                 // An undelivered push is derived from an input whose offset is
                 // therefore not durable — the flusher holds this Cell's
                 // records while `push_deferred` is set — so replay re-produces
-                // exactly what is dropped here. Order matters: clear the flag
-                // only while the list's lock is held, or a concurrent push
-                // could append behind a list nobody will drain.
+                // exactly what is dropped here.
                 let mut held = self.push_holdback.lock_recover();
                 let n = held.len();
                 held.clear();
-                self.push_deferred.store(false, Ordering::Release);
+                self.push_settled();
                 n
             };
         RESTORE_DISCARDED_INPUTS.fetch_add(discarded as u64, Ordering::Relaxed);
@@ -557,7 +563,7 @@ pub fn assemble_slot(
     args: crate::channel::BuildCellArgs<'_>,
     parts: SlotParts,
     state: Box<dyn Any + Send>,
-    flush_buffer: Arc<Mutex<Box<dyn crate::flusher::FlushableBuffer>>>,
+    flush_buffer: Arc<crate::flusher::FlushBuffer>,
     dispatcher: Arc<dyn TaskletDispatcher>,
     flusher_entry_id: Option<crate::flusher::FlusherEntryId>,
     mailbox_capacity: usize,

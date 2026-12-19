@@ -1705,9 +1705,9 @@ barrier with `record_not_durable: <cell> seq=<n>`, and a re-sent barrier whose
 first copy still waits joins that wait. `TaskCommitResponse` rides a
 controller-initiated `CommandRequest` under the request's `reference_id`,
 emitted only AFTER the `task_committed` entry is fsynced in the instance's
-`task.journal` (records, then journal, then ack). The fsync is batched by the `FsyncBatcher` tick and the
-acks of every barrier in the tick — across every instance on the runner — are
-released after that one sync. The control-channel reader never journals: it
+`task.journal` (records, then journal, then ack). The fsync is batched: the journal's stripe
+syncs as soon as it is free, and the acks of every barrier appended before that sync — across
+every instance on the runner — are released after it. The control-channel reader never journals: it
 hands the frame to the per-runner commit worker (`ControlChannel.Commits`), so
 a commit storm never queues a ping, stop, park or compaction behind disk I/O.
 A non-empty `error` (journal write failure, oversized payload) terminates the

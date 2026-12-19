@@ -3,23 +3,22 @@ defmodule Flezha.State.Replica.Sender do
   Streams the bytes this node's writers synced to each relay's replica, in the
   background (`Flezha.State.Replica`).
 
-  The fsync tick hands over the writers it drained (`synced/1`). For each of
-  their references, the bytes between what was sent and what is published as
-  synced go to the relay's replica, one message per replica node per tick. A
+  A writer publishes each length it synced through `publish/3`, which hands
+  the reference over. For each of them, the bytes between what was sent and
+  what is published as synced go to the relay's replica, one message per
+  replica node for every reference handed over meanwhile. A
   reference never sent to its current replica, rewritten since, or shorter
   than what was sent is pulled whole by the replica instead. Nothing waits on
   a replica: an unreachable one costs an offset per reference, kept until it
   is reachable, and its lag (`Replica.lag/0`) grows until it confirms.
 
-  The tick runs before the syncs it starts, so each tick's references are read
-  again one tick later; otherwise the last sync of a burst would wait for the
-  next write. A sweep every `replica_sweep_ms` covers the references of every
+  A sweep every `replica_sweep_ms` covers the references of every
   persistent relay running here, so one quiet since a placement change or
   since this sender started is replicated too, and reports the lag.
   """
 
   use GenServer
-  use Flezha.Process.Timer, keys: [:recheck, :sweep]
+  use Flezha.Process.Timer, keys: [:sweep]
 
   alias Flezha.Config.Durations
   alias Flezha.Relay.ClassRegistry
@@ -31,43 +30,27 @@ defmodule Flezha.State.Replica.Sender do
   @max_delta 4 * 1024 * 1024
 
   # `refs`: ref => %{to: node, sent: bytes, handle: term}. `behind`: refs with
-  # bytes still owed. `recheck`: the last tick's refs. `nodes`: each node with a
-  # batch unconfirmed => the last tick it took, or `:failed`; since when is
-  # published (`Replica.put_lag/2`).
-  defstruct refs: %{}, behind: MapSet.new(), recheck: MapSet.new(), nodes: %{}, timers: %{}
+  # bytes still owed. `nodes`: each node with a batch unconfirmed => the last
+  # tick it took, or `:failed`; since when is published (`Replica.put_lag/2`).
+  defstruct refs: %{}, behind: MapSet.new(), nodes: %{}, timers: %{}
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, [], name: __MODULE__)
 
-  @doc "The writer ids (`Flezha.State.WriterRegistry`) one fsync tick drained."
-  @spec synced(Enumerable.t()) :: :ok
-  def synced(ids), do: GenServer.cast(__MODULE__, {:synced, Enum.flat_map(ids, &refs_of/1)})
-
-  # An input log's companion syncs its effect log too.
-  defp refs_of({class, :input_log}), do: [input_log: class, effects_log: class]
-  defp refs_of({_, _, _} = cell_id), do: [{:cell, cell_id}]
+  @doc "`Replica.publish/3`, then hand `ref` over; nothing more when replicas are off."
+  @spec publish(Ref.t(), non_neg_integer(), term()) :: :ok
+  def publish(ref, length, handle) do
+    :ok = Replica.publish(ref, length, handle)
+    if pid = Process.whereis(__MODULE__), do: GenServer.cast(pid, {:synced, ref})
+    :ok
+  end
 
   @impl true
   def init(_opts), do: {:ok, arm_sweep(%__MODULE__{})}
 
   @impl true
-  def handle_cast({:synced, refs}, state) do
-    refs = MapSet.new(refs)
-    state = ship(MapSet.union(refs, state.recheck), state)
-
-    state =
-      if timer_armed?(state, :recheck),
-        do: state,
-        else: arm_timer(state, :recheck, Durations.get(:agent_fsync_interval_ms), :recheck)
-
-    {:noreply, %{state | recheck: refs}}
-  end
+  def handle_cast({:synced, ref}, state), do: {:noreply, ship(collect_synced([ref]), state)}
 
   @impl true
-  def handle_info(:recheck, state) do
-    state = timer_fired(state, :recheck)
-    {:noreply, ship(state.recheck, %{state | recheck: MapSet.new()})}
-  end
-
   def handle_info(:sweep, state) do
     running = Enum.filter(ClassRegistry.running(), &ClassRegistry.persistent?/1)
     refs = Map.filter(state.refs, fn {ref, _progress} -> Ref.state_key(ref) in running end)
@@ -102,6 +85,15 @@ defmodule Flezha.State.Replica.Sender do
     do: {:noreply, %{state | refs: Map.delete(state.refs, ref)}}
 
   defp arm_sweep(state), do: arm_timer(state, :sweep, Durations.get(:replica_sweep_ms), :sweep)
+
+  # References already handed over join this batch.
+  defp collect_synced(refs) do
+    receive do
+      {:"$gen_cast", {:synced, ref}} -> collect_synced([ref | refs])
+    after
+      0 -> refs
+    end
+  end
 
   # Plan every ref, then send each replica node its batch; a ref's progress is
   # kept only once its node took the batch.

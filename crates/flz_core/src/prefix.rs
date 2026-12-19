@@ -73,7 +73,7 @@ impl PrefixLedger {
                 ledger.catch_up_above = None;
             }
         }
-        self.moved.store(true, Ordering::Release);
+        self.note_moved();
         Arc::new(Hold {
             ledger: Arc::clone(self),
             offset,
@@ -90,7 +90,12 @@ impl PrefixLedger {
                 }
             }
         }
+        self.note_moved();
+    }
+
+    fn note_moved(&self) {
         self.moved.store(true, Ordering::Release);
+        crate::flusher::prefix_moved();
     }
 
     /// A Cell of this instance was restored: its in-memory progress went back
@@ -98,9 +103,11 @@ impl PrefixLedger {
     /// discarded. A lost frame the restore repaired no longer freezes it.
     pub(crate) fn restored(&self) {
         thaw(&self.instance_id);
-        let mut ledger = self.state.lock_recover();
-        ledger.catch_up_above = ledger.highest;
-        self.moved.store(true, Ordering::Release);
+        {
+            let mut ledger = self.state.lock_recover();
+            ledger.catch_up_above = ledger.highest;
+        }
+        self.note_moved();
     }
 
     /// The prefix to report now: moved since the last report, past the last
@@ -120,17 +127,19 @@ impl PrefixLedger {
         (ledger.reported < Some(prefix)).then_some(prefix)
     }
 
-    /// Send the marker when the prefix moved. A marker the wire refuses is
-    /// dropped and the next pass reports again.
-    pub(crate) fn report(&self) {
+    /// Send the marker when the prefix moved; `false` when the wire refused
+    /// it, which leaves it for a later pass.
+    pub(crate) fn report(&self) -> bool {
         let Some(prefix) = self.candidate() else {
-            return;
+            return true;
         };
         if send_marker(&self.instance_id, prefix, &[]) {
             let mut ledger = self.state.lock_recover();
             ledger.reported = ledger.reported.max(Some(prefix));
+            true
         } else {
             self.moved.store(true, Ordering::Release);
+            false
         }
     }
 }

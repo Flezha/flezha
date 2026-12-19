@@ -263,64 +263,60 @@ The query SHALL be exposed via the `flz state at <relay/tasklet/cell> <seq | tim
 
 ### Requirement: Fsync batching at configurable cadence
 
-The agent SHALL run a single shared `Flezha.State.FsyncBatcher` GenServer per BEAM node. The batcher SHALL maintain a `MapSet` of dirty writer IDs (Cells whose `WalWriter`, or input-logs whose log process, has appended bytes since the last fsync). A writer SHALL mark itself dirty once per fsync window — on the first append after its last sync, not on every append. On each tick at interval `agent_fsync_interval_ms` (default 5; configurable via runtime config in range [1, 1000]), the batcher SHALL: (1) iterate the dirty set; (2) cast `:fsync` to each writer, so the writers sync concurrently in their own processes and a writer busy behind a deep mailbox delays no other writer's durability, credit release or outbox dispatch; (3) reset the set. `flush_now` and `flush_all` SHALL instead call each dirty writer synchronously, so their callers return with every sync done; a writer that does not confirm a synchronous sync SHALL stay in the dirty set for the next drain.
+The agent SHALL run a single shared `Flezha.State.FsyncBatcher` GenServer per BEAM node. The batcher SHALL maintain a `MapSet` of dirty writer IDs (Cells whose `WalWriter`, or input-logs whose log process, has appended bytes it has not yet asked to sync). A writer SHALL mark itself dirty once per sync window — on the first append after it last asked for a sync, not on every append. A mark SHALL have the batcher cast `:fsync` to that writer at once, together with every mark already queued in its mailbox (one round), so the writers sync concurrently in their own processes and a writer busy behind a deep mailbox delays no other writer's durability, credit release or outbox dispatch. A stripe of the shared Cell log SHALL run one sync at a time; every request that reaches it while a sync runs SHALL be answered by the next sync, which starts as soon as the running one ends, so a record waits for the sync in progress at most and batches grow with load. An input log's syncer SHALL merge every request queued behind a running sync into its next one. `flush_now` and `flush_all` SHALL instead call each dirty writer synchronously, so their callers return with every sync done; a writer that does not confirm a synchronous sync SHALL stay in the dirty set and SHALL be asked again on the next round.
 
-The tick SHALL be armed exactly while the dirty set is non-empty, so a batcher with nothing dirty never wakes. A mark that finds no tick armed SHALL arm one for the next point of the rhythm the last tick set: the last tick's time plus a whole number of intervals, and never sooner than one interval after that tick. The tick a mark arms therefore falls due no later than a tick that had kept running would have, and ticks that keep finding work fall due one interval apart. A mark while a tick is armed SHALL leave that tick as it is, so a steady stream of marks cannot push it back. A drain, a `forget` or a flush that leaves the set empty SHALL leave no tick armed; a flush that leaves a writer dirty SHALL leave the tick armed, so that writer is retried on it.
+`agent_fsync_interval_ms` (default 0; configurable via runtime config in range [0, 1000]) SHALL be the least time between the starts of two rounds. A mark inside that gap SHALL arm one timer for the round at its end, and marks until then SHALL join that round; a mark while the timer is armed SHALL leave it as it is. With 0, the batcher SHALL arm no timer. A batcher with nothing dirty SHALL have no timer armed.
 
-A (re)started batcher SHALL seed its dirty set with every registered writer: with one mark per window, a dirty set lost with a crashed batcher would otherwise never be rebuilt, and a writer's un-synced tail would wait for its next append.
+A (re)started batcher SHALL seed its dirty set with every registered writer and ask them at once: with one mark per window, a dirty set lost with a crashed batcher would otherwise never be rebuilt, and a writer's un-synced tail would wait for its next append.
 
-`WalWriter` SHALL hold no file handle. On the `:fsync` message it SHALL ask its stripe to sync what it appended, and SHALL treat those records as synced when the stripe answers, running what a sync runs (credit release, outbox dispatch, replica publish), and SHALL update `fsync_durability_lag_ms` to `now - oldest_pending_record_timestamp`. Writers asking one stripe on the same tick SHALL share its single `fdatasync`. A failed sync SHALL refuse the writer's unsynced records' waiters retryably, as a failed `:file.datasync/1` did.
+`WalWriter` SHALL hold no file handle. On the `:fsync` message it SHALL ask its stripe to sync what it appended, and SHALL treat those records as synced when the stripe answers, running what a sync runs (credit release, outbox dispatch, replica publish), and SHALL update `fsync_durability_lag_ms` to `now - oldest_pending_record_timestamp`. A failed sync SHALL refuse the writer's unsynced records' waiters retryably, as a failed `:file.datasync/1` did.
 
-#### Scenario: Default 5 ms tick while a writer is dirty
+#### Scenario: An idle writer is asked at once
 
-- **WHEN** a runner does not configure `agent_fsync_interval_ms` and writers keep marking themselves dirty
-- **THEN** the batcher SHALL tick at a 5 ms interval AND each dirty `WalWriter` SHALL fsync at most once per tick
+- **GIVEN** `agent_fsync_interval_ms = 0` and an idle batcher
+- **WHEN** a writer marks itself dirty
+- **THEN** the batcher SHALL cast `:fsync` to it without waiting for any timer, and SHALL be left with nothing dirty and no timer armed
 
-#### Scenario: A batcher with nothing dirty does not wake
+#### Scenario: Marks queued while the batcher is busy join one round
 
-- **WHEN** a drain, a `forget` or a flush leaves the dirty set empty, as on a controller with no runner
-- **THEN** the batcher SHALL have no tick armed, and SHALL receive no tick until a writer marks itself dirty
-
-#### Scenario: A mark after a quiet spell waits for the rhythm, not a whole interval
-
-- **WHEN** a writer marks itself dirty while no tick is armed, some time after the last tick
-- **THEN** the batcher SHALL arm the tick for the first point, not before the mark, that lies a whole number of intervals after the last tick and at least one interval after it
-- **AND** a second mark before that tick SHALL leave it where it is
-
-#### Scenario: A writer a flush could not reach keeps its retry
-
-- **WHEN** `flush_now` or `flush_all` leaves a writer in the dirty set because it did not confirm its sync
-- **THEN** a tick SHALL stay armed, and that writer SHALL be drained on it
-
-#### Scenario: 5 ms + 5 ms = 10 ms total durability bound
-
-- **WHEN** a Tasklet records a Change at time `t` under default flusher and fsync settings (`linger_ms = 5` SDK-side; `agent_fsync_interval_ms = 5` agent-side)
-- **THEN** the Change SHALL be durably fsynced to disk on the agent by `t + 10 ms` modulo network round-trip and OS scheduling; `fsync_durability_lag_ms` SHALL stabilize below 10 ms under steady-state load
-
-#### Scenario: Runner-tightened bound
-
-- **WHEN** a runner sets `agent_fsync_interval_ms = 1`
-- **THEN** the batcher SHALL tick at a 1 ms interval while a writer is dirty; the durability bound SHALL be ~2 ms total at the cost of more frequent fsyncs
-
-#### Scenario: One dirty mark per fsync window
-
-- **WHEN** a `WalWriter` appends N records between two batcher ticks
-- **THEN** it marks itself dirty once, on the first of those appends, and marks again only after the tick has synced it
-
-#### Scenario: A slow writer does not delay its siblings
-
-- **WHEN** one dirty writer's mailbox is deep enough that its sync runs late
-- **THEN** every other dirty writer syncs on the same tick, because the tick casts instead of waiting on each writer in turn
-
-#### Scenario: A restarted batcher syncs every registered writer
-
-- **WHEN** the batcher crashes with marks in its dirty set and restarts
-- **THEN** its first tick syncs every registered writer, so no un-synced tail waits for that writer's next append
+- **WHEN** 500 writers mark themselves dirty while the batcher is busy
+- **THEN** the batcher SHALL ask all 500 in one round
 
 #### Scenario: Writers on one stripe share its sync
 
 - **WHEN** many writers of one stripe ask it for a sync while it is writing
 - **THEN** its next single `fdatasync` SHALL answer each of them, once everything each appended before asking is durable
+
+#### Scenario: A floor spaces rounds
+
+- **GIVEN** `agent_fsync_interval_ms = 300`
+- **WHEN** a writer marks itself twice right after a round
+- **THEN** it SHALL be asked once, no sooner than 300 ms after that round started
+
+#### Scenario: A batcher with nothing dirty does not wake
+
+- **WHEN** a round, a `forget` or a flush leaves the dirty set empty, as on a controller with no runner
+- **THEN** the batcher SHALL have no timer armed, and SHALL receive no message until a writer marks itself dirty
+
+#### Scenario: A writer a flush could not reach keeps its retry
+
+- **WHEN** `flush_now` or `flush_all` leaves a writer in the dirty set because it did not confirm its sync
+- **THEN** that writer SHALL be asked again on the next round
+
+#### Scenario: One dirty mark per sync window
+
+- **WHEN** a `WalWriter` appends N records before it is asked to sync
+- **THEN** it marks itself dirty once, on the first of those appends, and marks again only after it has asked for a sync
+
+#### Scenario: A stuck writer does not delay the others
+
+- **WHEN** one dirty writer's mailbox is stuck
+- **THEN** every other dirty writer SHALL be asked in the same round
+
+#### Scenario: A restarted batcher syncs every registered writer
+
+- **WHEN** the batcher crashes with marks in its dirty set and restarts
+- **THEN** it asks every registered writer at once, so no un-synced tail waits for that writer's next append
 
 ### Requirement: Per-Relay persistence toggle resolution at relay startup
 

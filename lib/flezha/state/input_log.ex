@@ -48,8 +48,9 @@ defmodule Flezha.State.InputLog do
 
   @doc """
   Journal one inbound payload, returning its assigned offset once the record is
-  synced, so the caller forwards only durable payloads; the sync is the shared
-  `FsyncBatcher` tick, so every append of one tick shares one fsync. Starts the
+  synced, so the caller forwards only durable payloads; the shared
+  `FsyncBatcher` asks for the sync at once, and every append that lands while
+  a sync runs shares the next one. Starts the
   log server on first use. A payload whose metadata carries a `flz.msg_id` the
   log still retains is absorbed: `{:duplicate, offset}` names the retained
   record and nothing is written. At zero source credit the call parks (deferred

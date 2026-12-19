@@ -29,7 +29,7 @@ defmodule Flezha.State.InputLogFullDiskTest do
 
     {:ok, 0} = InputLog.append(class, "acked", %{"flz.msg_id" => "id-0"})
     {:ok, log} = Supervisor.lookup({class, :input_log})
-    # No tick: an append's answer stays owed until the test resumes it.
+    # No ask: an append's answer stays owed until the test resumes it.
     :ok = :sys.suspend(batcher)
     %{class: class, log: log, batcher: batcher}
   end

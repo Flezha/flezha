@@ -32,10 +32,15 @@ defmodule Flezha.State.CellLogTest do
     # its cold record is copied forward.
     test "copies a cold record forward and deletes the segment it sat in" do
       on_exit(TestHelpers.override_env(:state_log_reclaim_age_ms, 1))
+      # Set before this test's root opens the log: 300 records of 4 KiB then
+      # fill more than one segment.
+      on_exit(TestHelpers.override_env(:state_log_segment_bytes, 1_048_576))
       cold = {"reclaim_class", "task", "cold"}
       busy = same_stripe(cold)
       TestHelpers.write_wal(cold, 0..0, "cold")
-      first = segments(cold) |> hd()
+      # Found by its bytes: a stripe makes its spare segment ahead, so numbers
+      # do not follow the order it writes them.
+      assert first = Enum.find(segments(cold), &(File.read!(&1) =~ "cold-0"))
 
       # Past one segment, then all cut: the first segment holds only the cold record.
       for seqs <- Enum.chunk_every(0..299, 75) do

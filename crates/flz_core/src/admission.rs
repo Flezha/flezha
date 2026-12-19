@@ -336,9 +336,7 @@ fn admit_held(producer: &Arc<CellSlot>) -> Option<Arc<CellSlot>> {
             return Some(consumer);
         }
     }
-    // Cleared under the lock so a push that observed the flag set cannot
-    // append behind a list nobody will drain again.
-    producer.push_deferred.store(false, Ordering::Release);
+    producer.push_settled();
     None
 }
 
