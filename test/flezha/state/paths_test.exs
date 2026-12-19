@@ -192,7 +192,7 @@ defmodule Flezha.State.PathsTest do
       seed = fn namespace, class, tasklet, name ->
         dir = Path.join([base, namespace, class, tasklet])
         File.mkdir_p!(dir)
-        File.write!(Path.join(dir, name), "bytes")
+        File.write!(Path.join(dir, name), TestHelpers.wal_records(0..0))
       end
 
       seed.("team-a", "orders-op", "task-0", "k1.wal")
@@ -201,6 +201,7 @@ defmodule Flezha.State.PathsTest do
       seed.("team-b", "fills-op", "task-0", "k3.wal")
       File.write!(Path.join([base, "team-b", "fills-op", "input.log"]), "log")
       File.mkdir_p!(Path.join([base, "team-b", "empty-op"]))
+      :ok = Flezha.State.CellLog.Files.import_wals(Flezha.State.CellLog.Files.wal_files())
 
       %{base: base}
     end
@@ -258,7 +259,9 @@ defmodule Flezha.State.PathsTest do
     test "an :inline_dir install syncs the directory, an :inline one does not", %{tmp: base} do
       cell = {"install-op", "task-0", "k1"}
       File.mkdir_p!(Paths.state_dir(cell))
-      install = &Paths.atomic_install(&1, fn fd -> :file.write(fd, "bytes") end, &2)
+
+      install =
+        &Paths.atomic_install(&1, fn fd -> :file.write(fd, "bytes") end, &2)
 
       {result, calls} =
         TestHelpers.file_calls(fn -> install.(Paths.lineage_path(cell), :lineage) end)

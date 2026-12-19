@@ -23,7 +23,7 @@ defmodule Flezha.State.Replica.Sender do
 
   alias Flezha.Config.Durations
   alias Flezha.Relay.ClassRegistry
-  alias Flezha.State.{Paths, RecordFrame, Ref, Replica, WriterRegistry}
+  alias Flezha.State.{Paths, Ref, Replica, WriterRegistry}
   alias Flezha.State.Replica.Receiver
 
   # A delta past this is sent over the next ticks, so one tick never reads a
@@ -170,13 +170,13 @@ defmodule Flezha.State.Replica.Sender do
   end
 
   # Read after the publication and checked against it again: a writer
-  # unpublishes before it rewrites its file, so bytes read while the same
-  # handle is still published come from the file it synced.
+  # unpublishes before it cuts its records, so bytes read while the same
+  # handle is still published are the ones it synced.
   defp delta(ref, namespace, to, sent, synced, handle) do
     count = min(synced - sent, @max_delta)
 
     with {:ok, bytes} when byte_size(bytes) == count <-
-           RecordFrame.read_at(Replica.log_path(ref), sent, count),
+           Replica.read_at(ref, sent, count),
          {_, ^handle} <- synced_length(ref) do
       progress = %{to: to, sent: sent + byte_size(bytes), synced: synced, handle: handle}
       {to, {:append, namespace, ref, sent, bytes}, ref, progress}
@@ -186,12 +186,12 @@ defmodule Flezha.State.Replica.Sender do
   end
 
   # A reference with no live writer was synced when its writer closed, so its
-  # whole file counts; one whose writer has not synced since it opened, nothing.
+  # whole log counts; one whose writer has not synced since it opened, nothing.
   defp synced_length(ref) do
     case Replica.synced(ref) do
       nil ->
         if WriterRegistry.lookup(writer_of(ref)) == :error,
-          do: {RecordFrame.file_size(Replica.log_path(ref)), :closed}
+          do: {Replica.size(ref), :closed}
 
       published ->
         published

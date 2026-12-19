@@ -6,7 +6,8 @@ defmodule Flezha.State.Adoption do
   epoch and top seq each reference carries (`Artifact.copy_supersedes?/4`).
 
   A local copy the newer one replaces, an empty one on a node that held
-  nothing, is set aside with one rename (`Paths.aside_path/2`), so the pull
+  nothing, is set aside with one rename (`Paths.aside_path/2`), its records
+  kept in per-Cell files for as long (`CellLog.Files.export_class/1`), so the pull
   (`WalTransfer.pull_relay/3`) or the hydration
   (`DurabilityTier.hydrate_relay/1`) runs as on a node that holds nothing.
   Once every reference of the newer copy has landed, what only the old
@@ -25,7 +26,18 @@ defmodule Flezha.State.Adoption do
   require Logger
 
   alias Flezha.Relay.Lookup
-  alias Flezha.State.{DurabilityTier, Paths, Ref, Replica, Supervisor, WalTransfer}
+
+  alias Flezha.State.{
+    CellLog,
+    DurabilityTier,
+    Paths,
+    Ref,
+    Replica,
+    Supervisor,
+    WalTransfer
+  }
+
+  alias Flezha.State.CellLog.Files
   alias Flezha.State.DurabilityTier.Artifact
 
   @doc """
@@ -154,6 +166,7 @@ defmodule Flezha.State.Adoption do
     live = Paths.class_dir(relay_class)
     only_here = Map.keys(ours) -- Map.keys(theirs)
     File.mkdir_p!(live)
+    :ok = Files.export_class(relay_class)
 
     kept =
       for(ref <- only_here, path <- Ref.files(ref), File.exists?(path), do: path) ++
@@ -207,6 +220,7 @@ defmodule Flezha.State.Adoption do
       File.cp!(from, to)
     end
 
+    _refused = Files.import_wals(Files.wal_files(relay_class))
     drop_set_aside(relay_class)
   end
 
@@ -242,10 +256,14 @@ defmodule Flezha.State.Adoption do
     if File.exists?(aside) do
       live = Paths.class_dir(relay_class)
       {:ok, _} = File.rm_rf(live)
+      :ok = CellLog.drop_class(relay_class)
       File.rename!(aside, live)
-      _ = File.rmdir(live)
     end
 
+    # What the set-aside copy kept in files, back in the log: also finishes a
+    # put-back or an export a crash interrupted.
+    _refused = Files.import_wals(Files.wal_files(relay_class))
+    _ = File.rmdir(Paths.class_dir(relay_class))
     :ok
   end
 

@@ -319,6 +319,7 @@ skipped as a block.
 | `FLEZHA_SOCKET_FILES_PATH` | path | derived per run |
 | `FLEZHA_SPLIT_BEHAVIOUR` | one of `divergence`, `static`, `dynamic` | `divergence` |
 | `FLEZHA_STATE_DIR` | path | `storage/app/state` |
+| `FLEZHA_STATE_LOG_STRIPES` | positive_int | unset |
 | `FLEZHA_STATE_REPLICAS` | one of `0`, `1` | `0` |
 | `FLEZHA_STEPS_ACK_TIMEOUT_MS` | ms | `30000` |
 | `FLEZHA_STEPS_RETENTION_HOURS` | int | `72` |

@@ -11,11 +11,13 @@ defmodule Flezha.State.WalWriter.Admission do
   drains and the callers it answers.
   """
 
+  require Logger
+
   alias Flezha.Config
 
   alias Flezha.Config.Durations
   alias Flezha.Convergence.Facts
-  alias Flezha.State.{Commands, Metrics, PersistenceResolver}
+  alias Flezha.State.{Commands, Metrics, PersistenceResolver, Replica}
   alias Flezha.State.WalWriter.{RemoteGate, Settlement, State}
 
   @reservoir_capacity 1024
@@ -168,41 +170,136 @@ defmodule Flezha.State.WalWriter.Admission do
 
   def add_credit(credit, _), do: credit
 
-  # A sync that started at `t0` (monotonic µs) landed.
-  def synced(state, t0) do
+  @doc """
+  Owe `from` its `reply` once everything appended so far is synced: to the
+  next sync while records wait for one, else to the newest sync asked, else at once.
+  """
+  def owe(%{pending_since_us: nil} = state, from, reply) do
+    case :queue.out_r(state.syncing) do
+      {{:value, batch}, rest} ->
+        batch = %{batch | waiters: [{from, reply} | batch.waiters]}
+        %{state | syncing: :queue.in(batch, rest)}
+
+      {:empty, _} ->
+        GenServer.reply(from, reply)
+        state
+    end
+  end
+
+  def owe(state, from, reply), do: %{state | sync_waiters: [{from, reply} | state.sync_waiters]}
+
+  @doc """
+  Whether the writer took no Change for `state_writer_idle_ms` and owes
+  nothing: no record, reply, output or message waits on it.
+  """
+  def idle?(state) do
+    State.now_ms() - state.last_change_seen_at >= Durations.get(:state_writer_idle_ms) and
+      state.pending_since_us == nil and :queue.is_empty(state.syncing) and
+      state.sync_waiters == [] and state.durable_waiters == [] and state.held == nil and
+      not state.gap_open? and state.refusal == nil and state.disk_refused == nil and
+      :queue.is_empty(state.pending_outbox) and :queue.is_empty(state.outbox_inflight) and
+      state.outbox_awaiting == %{} and RemoteGate.idle?(state) and
+      message_queue_len() == 0
+  end
+
+  @doc "Move the credit of the batches asked of the stripe back to the credit pending."
+  @spec unsynced_credit(State.t()) :: State.t()
+  def unsynced_credit(state) do
+    credit =
+      :queue.fold(
+        &Map.merge(&2, &1.credit, fn _k, a, b -> a + b end),
+        state.credit_pending,
+        state.syncing
+      )
+
+    %{state | credit_pending: credit, syncing: :queue.new()}
+  end
+
+  @doc "What waits for a sync, moved into the batch (`t:State.batch/0`) just asked of the stripe."
+  def asked_sync(state) do
+    asked = :queue.fold(fn batch, sum -> sum + batch.bytes end, 0, state.syncing)
+
+    batch = %{
+      seq: state.last_persisted_seq,
+      bytes: state.pending_bytes - asked,
+      credit: state.credit_pending,
+      waiters: state.sync_waiters,
+      since: state.pending_since_us,
+      t0: System.monotonic_time(:microsecond),
+      length: Metrics.get(state.metrics, :wal_size_bytes),
+      published_as: state.published_as
+    }
+
+    %{
+      state
+      | syncing: :queue.in(batch, state.syncing),
+        credit_pending: %{},
+        sync_waiters: [],
+        pending_since_us: nil
+    }
+  end
+
+  @doc """
+  The stripe synced `batch`: settle it as a sync of everything appended before
+  it was asked, the records appended since staying owed. A rewind since may
+  have dropped part of it. The synced length is published to the replica
+  sender last, so no acknowledgement waits on it.
+  """
+  def synced(state, batch) do
     t1 = System.monotonic_time(:microsecond)
     Metrics.add(state.metrics, :fsync_total, 1)
 
-    record_latency_sample(state.metrics, state.latency_reservoir, div(t1 - t0, 1000))
-    |> case do
-      {p99_ms, new_reservoir} ->
-        Metrics.put(state.metrics, :flush_latency_ms_p99, p99_ms)
+    {p99_ms, reservoir} =
+      record_latency_sample(state.metrics, state.latency_reservoir, div(t1 - batch.t0, 1000))
 
-        Metrics.put(
-          state.metrics,
-          :fsync_durability_lag_ms,
-          fsync_lag_ms(state.pending_since_us, t1)
-        )
+    Metrics.put(state.metrics, :flush_latency_ms_p99, p99_ms)
+    Metrics.put(state.metrics, :fsync_durability_lag_ms, fsync_lag_ms(batch.since, t1))
 
-        new_state = %{
-          state
-          | pending_bytes: 0,
-            pending_since_us: nil,
-            latency_reservoir: new_reservoir
-        }
+    seq = min(batch.seq, state.last_persisted_seq)
+    pending = max(state.pending_bytes - batch.bytes, 0)
 
-        new_state = maybe_signal_backpressure(new_state, 0)
+    live =
+      Map.take(state, [:last_persisted_seq, :credit_pending, :sync_waiters, :pending_since_us])
 
-        # Durable drain: report the fsynced wire bytes back to each owning
-        # stream's ledger — the only point that mints credit for written
-        # records (append alone never does) — and dispatch the gated
-        # `:on_output` flush; behind the remote gate, once the ship lands.
-        # The dedup file advances once per batch (never per record).
-        new_state = RemoteGate.synced(new_state)
-
-        new_state |> Settlement.persist_dedup() |> reply_synced()
-    end
+    # Durable drain: report the synced wire bytes back to each owning stream's
+    # ledger, the only point that mints credit for written records, and
+    # dispatch the gated `:on_output` flush; behind the remote gate, once the
+    # ship lands. The dedup file advances once per batch, never per record.
+    %{
+      state
+      | last_persisted_seq: seq,
+        credit_pending: batch.credit,
+        sync_waiters: batch.waiters,
+        pending_bytes: 0,
+        pending_since_us: nil,
+        latency_reservoir: reservoir
+    }
+    |> disk_back(live.last_persisted_seq)
+    |> RemoteGate.synced()
+    |> Settlement.persist_dedup()
+    |> reply_synced()
+    |> Map.merge(live)
+    |> Map.merge(%{synced_seq: max(state.synced_seq, seq), pending_bytes: pending})
+    |> maybe_signal_backpressure(pending)
+    |> publish(batch)
   end
+
+  # A batch asked before a cut or a rewind names bytes the Cell no longer holds.
+  defp publish(%{published_as: name} = state, %{published_as: name} = batch) do
+    Replica.publish({:cell, state.cell_id}, batch.length, name)
+    state
+  end
+
+  defp publish(state, _batch), do: state
+
+  # A sync with a record appended since the log refused one ends the episode.
+  defp disk_back(%{disk_refused: refused, last_persisted_seq: last} = state, seq)
+       when refused != nil and seq == last do
+    Logger.warning("[wal] cell=#{inspect(state.cell_id)}: the disk takes writes again")
+    %{state | disk_refused: nil}
+  end
+
+  defp disk_back(state, _seq), do: state
 
   # Everything appended is durable: answer the batched appends, oldest first,
   # and every caller waiting on a record the sync covered.

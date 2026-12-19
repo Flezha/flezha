@@ -192,7 +192,10 @@ defmodule Mix.Tasks.Bench.Tally do
   defp ms(ns), do: Float.round(ns / 1_000_000, 2)
   defp text(ms), do: Report.decimal(ms, 2)
 
-  @doc "The namespace's state directory on disk: bytes, `.wal` and `.snap.*` counts."
+  @doc """
+  The namespace's state directory and the shared record log on disk: bytes,
+  `.wal` and `.snap.*` counts. The log holds every namespace's records.
+  """
   @spec state_dir_summary(String.t()) :: String.t()
   def state_dir_summary(namespace) do
     {bytes, wals, snaps} = state_dir_stats(namespace)
@@ -201,9 +204,8 @@ defmodule Mix.Tasks.Bench.Tally do
 
   @spec state_dir_stats(String.t()) :: {non_neg_integer(), non_neg_integer(), non_neg_integer()}
   def state_dir_stats(namespace) do
-    ["storage", "app", "state", namespace, "**"]
-    |> Path.join()
-    |> Path.wildcard()
+    [namespace, "_log"]
+    |> Enum.flat_map(&Path.wildcard(Path.join(["storage", "app", "state", &1, "**"])))
     |> Enum.reduce({0, 0, 0}, fn path, {bytes, wals, snaps} ->
       case File.stat(path) do
         {:ok, %{type: :regular, size: size}} ->

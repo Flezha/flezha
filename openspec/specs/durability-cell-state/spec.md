@@ -11,35 +11,33 @@ flush-before-emit and idempotent emits, back-pressure and memory bounds when the
 compaction that cannot wedge persistence, Cell state deletion on eviction, time-travel reads through
 `flz state`, the per-class persistence switch, the cursors and lineage record each Cell carries, and
 what a relay that has ended keeps: nothing unless its class asks through `keep_finished`.
-
 ## Requirements
-
 ### Requirement: Per-Cell append-only WAL on the agent
 
-Each Cell whose Relay has `keeps_state = true` and whose Tasklet's `Change` is not `NoChange` SHALL have a per-Cell write-ahead log on the Controller at `storage/app/state/{relay_class}/{tasklet_id}/{cell_key}.wal`. The on-disk path SHALL NOT include `runner_id` as a path component. Records SHALL be `[seq: u64 BE][len: u32 BE][header: 16B][change_bytes][crc32: u32 BE]` where `len = 16 + byte_size(change_bytes)` and `crc32 = :erlang.crc32(<<header::binary, change_bytes::binary>>)`. The WAL SHALL be written by the Controller's persistence module (`lib/flezha/state/wal_writer.ex`) and SHALL never be written directly by user code or by the SDK.
+Each Cell whose Relay has `keeps_state = true` and whose Tasklet's `Change` is not `NoChange` SHALL have a per-Cell write-ahead log on the Controller: the Cell's records in the node's shared logs (see "A node keeps every Cell's records in a fixed number of shared logs"), read and written only through `Flezha.State.CellLog`. No per-Cell `.wal` file SHALL be written. The Cell's identity SHALL NOT include `runner_id`. Records SHALL be `[seq: u64 BE][len: u32 BE][header: 16B][change_bytes][crc32: u32 BE]` where `len = 16 + byte_size(change_bytes)` and `crc32 = :erlang.crc32(<<header::binary, change_bytes::binary>>)`. The WAL SHALL be written by the Controller's persistence module (`lib/flezha/state/wal_writer.ex`) and SHALL never be written directly by user code or by the SDK.
 
 `seq` SHALL be strictly monotonic per Cell and assigned by the SDK. The Controller SHALL accept any incoming Change frame whose `seq == last_persisted_seq + 1` for that Cell; SHALL silently drop (with a `dedup_drops_total` counter increment) any frame whose `seq <= last_persisted_seq`. For a frame whose `seq > last_persisted_seq + 1` the Controller SHALL distinguish two cases:
 
 - **Populated WAL** (`last_persisted_seq >= 0`): a genuine protocol violation. The Controller SHALL reject the append (returning `{:error, {:gap, expected, got}}`) and the SDK SHALL treat it as a protocol violation and disconnect.
 - **Empty WAL** (`last_persisted_seq == -1`) with `seq > 0`: a cold-takeover where this Controller holds no baseline for a Cell the runner already has state for. The Controller SHALL NOT disconnect. It SHALL enter an **awaiting-baseline** state for the Cell, shed the frame (incrementing a `wal_shed_total`-class counter, not erroring), drive a `CompactCell` pull (see "Restart restores state via RestoreInitState handshake"), and keep shedding further gap frames without erroring until a `cell_state_snapshot` establishes the baseline. The pull SHALL be retried on a bounded interval for as long as the Cell remains awaiting-baseline: a pull that fails to dispatch (for example a torn control channel answering `:no_control_channel`) MUST NOT strand the Cell, because no snapshot will arrive to clear the awaiting-baseline state and every subsequent frame would be shed indefinitely. Retries SHALL be rate-limited so a per-frame gap flood cannot fan out into unbounded concurrent pulls.
 
-A one-time on-disk migration `Flezha.Boot.StatePathMigrator.migrate/0` SHALL run at controller boot before `Flezha.State.Supervisor` starts any per-Cell `WalWriter`. The migrator SHALL walk every directory under `storage/app/state/` of the form `{runner_id}/{relay_class}/{tasklet_id}/` and atomically move its contents into `{relay_class}/{tasklet_id}/`. The migration is idempotent (skips silently if the flat layout already exists) and logs each rename. After all old `{runner_id}/` directories are emptied, they are removed.
+A one-time on-disk migration `Flezha.Boot.StatePathMigrator.migrate/0` SHALL run at controller boot before `Flezha.State.Supervisor` starts any per-Cell `WalWriter`; a `.wal` file it leaves in place is then imported into the shared logs (see "A per-Cell `.wal` file from an older build SHALL be imported once"). The migrator SHALL walk every directory under `storage/app/state/` of the form `{runner_id}/{relay_class}/{tasklet_id}/` and atomically move its contents into `{relay_class}/{tasklet_id}/`. The migration is idempotent (skips silently if the flat layout already exists) and logs each rename. After all old `{runner_id}/` directories are emptied, they are removed.
 
-#### Scenario: WAL path uses flat layout
+#### Scenario: A Cell's WAL lives in the shared logs
 
-- **WHEN** a Cell `p1` with tasklet `s1` and cell_key `k1` belonging to Relay class `MarketRelay` is running and persistence is enabled
-- **THEN** the Controller SHALL write its WAL to `storage/app/state/MarketRelay/s1/k1.wal`
-- **AND** the path SHALL NOT contain any `runner_id` component regardless of which runner currently hosts the Relay
+- **WHEN** a Cell with tasklet `s1` and cell_key `k1` belonging to Relay class `MarketRelay` is running and persistence is enabled
+- **THEN** the Controller SHALL append its records to the shared log of the Cell's stripe and SHALL NOT create `storage/app/state/MarketRelay/s1/k1.wal`
+- **AND** the Cell's identity in the log SHALL NOT contain any `runner_id` component regardless of which runner currently hosts the Relay
 
 #### Scenario: WAL allocated lazily on first append
 
-- **WHEN** the agent receives the first `cell_state_change` frame for a Cell that does not yet have a WAL file
-- **THEN** the persistence module SHALL create the directory `storage/app/state/{relay}/{tasklet}/`, open the WAL file at `{cell_key}.wal` with `[:raw, :read, :write, :binary, :append]`, and start a `WalWriter` GenServer for the Cell
+- **WHEN** the agent receives the first `cell_state_change` frame for a Cell that has no records
+- **THEN** the persistence module SHALL start a `WalWriter` GenServer for the Cell, which SHALL write a `declare` entry for the Cell before its first record in the current segment of its stripe, and SHALL open no file of its own
 
 #### Scenario: Strictly monotonic seq accepted in order
 
 - **WHEN** the SDK ships frames with `seq = 1, 2, 3` for a fresh Cell
-- **THEN** the agent SHALL append all three records to the WAL in order; the file's `last_persisted_seq` SHALL equal 3 after the third append
+- **THEN** the agent SHALL append all three records to the Cell's WAL in order; the Cell's `last_persisted_seq` SHALL equal 3 after the third append
 
 #### Scenario: Re-shipped seq is silently deduped
 
@@ -61,20 +59,20 @@ A one-time on-disk migration `Flezha.Boot.StatePathMigrator.migrate/0` SHALL run
 
 #### Scenario: Crash-safe append via crc
 
-- **WHEN** the agent process crashes mid-record-write, leaving a partial record at the file tail
-- **THEN** on next agent boot, `RecordFrame.scan_for_last_valid_seq/1` SHALL detect the partial record — a read that runs off the end of the file, or a framed record whose crc32 fails and after which no complete record can begin — truncate the file to the last valid record, report the repair, and resume normal tasklet; `last_persisted_seq` SHALL equal the seq of the last valid record
+- **WHEN** the agent process crashes mid-write, leaving a partial entry at the tail of a stripe's unsealed segment
+- **THEN** on next agent boot, the segment scan SHALL detect the partial entry — a zero length where an entry should start, a read that runs off the end of the written bytes, or an entry whose crc32 fails and after which no complete entry can begin — end the segment at the last valid entry, report the repair, and resume normal work; each Cell's `last_persisted_seq` SHALL equal the seq of its last valid record
 
 #### Scenario: A corrupt record with records behind it is not a torn tail
 
-- **GIVEN** a WAL of three records whose second record's body has one flipped bit, so its framing is intact and the third record still decodes after it
-- **WHEN** the agent opens that WAL
-- **THEN** the open SHALL NOT truncate, the third record SHALL still be on disk afterwards, and the failure SHALL be reported naming the Cell, the seq and the byte offset
+- **GIVEN** a segment of three entries whose second entry's body has one flipped bit, so its framing is intact and the third entry still decodes after it
+- **WHEN** the agent scans that segment
+- **THEN** the scan SHALL NOT end the segment there, the third entry SHALL still be on disk afterwards, and the failure SHALL be reported naming the Cell, the seq, the segment and the byte offset
 
 #### Scenario: One-time migration from runner_id-keyed layout
 
 - **GIVEN** a controller running pre-change code wrote files under `storage/app/state/exec-9/MarketRelay/btc/M1.wal` and `storage/app/state/exec-12/PriceRelay/eth/M5.wal`
 - **WHEN** the controller is upgraded and `Flezha.Boot.StatePathMigrator.migrate/0` runs at boot
-- **THEN** the files SHALL be moved to `storage/app/state/MarketRelay/btc/M1.wal` and `storage/app/state/PriceRelay/eth/M5.wal`
+- **THEN** the files SHALL be moved to `storage/app/state/MarketRelay/btc/M1.wal` and `storage/app/state/PriceRelay/eth/M5.wal`, from where the next writer start imports them into the shared logs
 - **AND** the now-empty `exec-9/` and `exec-12/` directories SHALL be removed
 - **AND** if the migrator runs again on a subsequent boot, it SHALL skip silently because the flat layout already exists
 
@@ -93,9 +91,9 @@ A one-time on-disk migration `Flezha.Boot.StatePathMigrator.migrate/0` SHALL run
 
 ### Requirement: Snapshot lifecycle with atomic rename and WAL truncation
 
-When the agent receives a `cell_state_snapshot` frame from the SDK (typically in response to a `CompactCell` command), the agent SHALL: (1) write the snapshot bytes to `{cell_key}.snap.{seq}.tmp` with `[:raw, :write, :binary]`; (2) `:file.sync/1` the temp file; (3) atomically rename to `{cell_key}.snap.{seq}` via `:file.rename/2`; (4) call `WalWriter.truncate_up_to(seq)` which drops the records with `seq' <= seq` and atomically renames the rewritten file into place. The cut SHALL cost the retained tail, not the WAL: the writer keeps a sparse seq-to-position index of its records, finds the boundary within one sample span and copies the tail as bytes, because the cut runs inside the writer's loop. A cut with no record at or below `seq` — a retention tick on a writer compaction already cut — SHALL answer at once without rewriting, because the rewrite runs inside the writer's loop and, under the effectively-once tier, every output rides that loop; only a writer awaiting its baseline runs such a cut, which is what establishes the baseline.
+When the agent receives a `cell_state_snapshot` frame from the SDK (typically in response to a `CompactCell` command), the agent SHALL: (1) write the snapshot bytes to `{cell_key}.snap.{seq}.tmp` with `[:raw, :write, :binary]`; (2) `:file.sync/1` the temp file; (3) atomically rename to `{cell_key}.snap.{seq}` via `:file.rename/2`; (4) call `WalWriter.truncate_up_to(seq)` which drops the records with `seq' <= seq` by appending a `cut` control entry for the Cell to its stripe and raising the Cell's floor in the index once that entry is synced. The cut SHALL cost one entry, not the WAL: no record is copied and no file is rewritten, because the cut runs inside the writer's loop. A cut with no record at or below `seq` — a retention tick on a writer compaction already cut — SHALL answer at once without appending, because under the effectively-once tier every output rides that loop; only a writer awaiting its baseline runs such a cut, which is what establishes the baseline.
 
-If the agent crashes between steps 3 and 4, the next boot SHALL find both the new snapshot and the un-truncated WAL; `lib/flezha/state/registry.ex::scan_dir/1` SHALL detect the situation, prefer the latest snapshot, and mark the WAL records ≤ `snapshot.seq` as redundant. Replay-from-this-state is correct: applying the snapshot then folding the WAL produces a state where the redundant records' apply_change calls are no-ops (because the snapshot already encodes their effects).
+If the agent crashes between steps 3 and 4, or before the `cut` entry is synced, the next boot SHALL find both the new snapshot and the uncut WAL; `Flezha.State.Paths.scan_dir/1` with the `CellLog` index SHALL detect the situation, prefer the latest snapshot, and mark the WAL records ≤ `snapshot.seq` as redundant. Replay-from-this-state is correct: applying the snapshot then folding the WAL produces a state where the redundant records' apply_change calls are no-ops (because the snapshot already encodes their effects).
 
 #### Scenario: Snapshot rename atomic
 
@@ -109,7 +107,7 @@ If the agent crashes between steps 3 and 4, the next boot SHALL find both the ne
 
 #### Scenario: A cut with nothing below it leaves the WAL untouched
 - **WHEN** the WAL holds seqs 101-150 after a compaction at 100 and a retention tick calls `WalWriter.truncate_up_to(100)`
-- **THEN** the writer answers `:ok` without rewriting or renaming the file, and its un-fsynced bytes, credit and tail age are unchanged
+- **THEN** the writer answers `:ok` without appending a `cut` entry, and its un-fsynced bytes, credit and tail age are unchanged
 
 #### Scenario: Crash mid-truncate leaves both files; replay is correct
 
@@ -271,7 +269,7 @@ The tick SHALL be armed exactly while the dirty set is non-empty, so a batcher w
 
 A (re)started batcher SHALL seed its dirty set with every registered writer: with one mark per window, a dirty set lost with a crashed batcher would otherwise never be rebuilt, and a writer's un-synced tail would wait for its next append.
 
-`WalWriter` SHALL invoke `:file.datasync/1` on its file handle when receiving the `:fsync` message and SHALL update `fsync_durability_lag_ms` to `now - oldest_pending_record_timestamp`.
+`WalWriter` SHALL hold no file handle. On the `:fsync` message it SHALL ask its stripe to sync what it appended, and SHALL treat those records as synced when the stripe answers, running what a sync runs (credit release, outbox dispatch, replica publish), and SHALL update `fsync_durability_lag_ms` to `now - oldest_pending_record_timestamp`. Writers asking one stripe on the same tick SHALL share its single `fdatasync`. A failed sync SHALL refuse the writer's unsynced records' waiters retryably, as a failed `:file.datasync/1` did.
 
 #### Scenario: Default 5 ms tick while a writer is dirty
 
@@ -318,6 +316,11 @@ A (re)started batcher SHALL seed its dirty set with every registered writer: wit
 
 - **WHEN** the batcher crashes with marks in its dirty set and restarts
 - **THEN** its first tick syncs every registered writer, so no un-synced tail waits for that writer's next append
+
+#### Scenario: Writers on one stripe share its sync
+
+- **WHEN** many writers of one stripe ask it for a sync while it is writing
+- **THEN** its next single `fdatasync` SHALL answer each of them, once everything each appended before asking is durable
 
 ### Requirement: Per-Relay persistence toggle resolution at relay startup
 
@@ -580,23 +583,22 @@ back-pressure.
 
 On agent boot, after `Flezha.Boot.StatePathMigrator.migrate/0` runs, `Flezha.State.Supervisor` SHALL call `Registry.scan_dir/1` for each `storage/app/state/{relay}/{tasklet}/` directory and reconstruct the in-memory persistence state:
 
-- For each `cell_key.wal` file: start a `WalWriter` GenServer; `WalWriter::scan_for_last_valid_seq/1` runs at `init/1` to recover `last_persisted_seq` and truncate any partial-write tail.
+- The shared logs: read each sealed segment's footer and scan each segment a crash left unsealed, ending it at a torn tail and sealing it; each Cell's writer then reads its `last_persisted_seq` from the log when it starts.
 - For each `cell_key.snap.{seq}` file (latest): record the `snapshot_seq` counter.
 - For each `cell_key.snap.{seq}.tmp` file: unlink (orphaned mid-write).
-- For each `cell_key.wal.rewriting` file: unlink (orphaned retention rewrite).
-- For each Cell's `cell_key.lineage` and `cell_key.outbox.dedup` pair: read both (`last_persisted_seq` recovered from the WAL scan as a cross-check); the epoch SHALL be the higher of the two records'; a dedup file at an older epoch than the lineage record SHALL complete the lineage record's pending cut before the writer serves anything, and a dedup file at an epoch at or above it SHALL make that pending cut void.
+- For each Cell's `cell_key.lineage` and `cell_key.outbox.dedup` pair: read both (`last_persisted_seq` recovered from the log as a cross-check); the epoch SHALL be the higher of the two records'; a dedup file at an older epoch than the lineage record SHALL complete the lineage record's pending cut before the writer serves anything, and a dedup file at an epoch at or above it SHALL make that pending cut void.
 
 `Flezha.State.Lineage` SHALL persist each Cell's dedup file `cell_key.outbox.dedup` in its existing layout (four 8-byte big-endian integers: `last_persisted_seq`, `outbox_flushed_seq`, `epoch`, `folded_offset`), so a build that predates the lineage record reads it unchanged, at the cadence the requirement "Dedup-file writes are amortized off the append hot path" states, via a write-then-rename atomic update, and the Cell's lineage record into `cell_key.lineage` before any dedup file that depends on it, the lineage install followed by an fsync of its directory; this allows fast dedup-cache priming on boot without re-scanning the entire WAL.
 
 #### Scenario: Boot recovers from clean shutdown
 
 - **WHEN** the agent boots after a clean shutdown
-- **THEN** for each Cell's WAL file, `WalWriter::scan_for_last_valid_seq` SHALL run successfully and recover `last_persisted_seq` matching the on-disk state
+- **THEN** each Cell's writer SHALL recover `last_persisted_seq` matching its records in the shared logs
 
 #### Scenario: Boot recovers from crash during WAL append
 
-- **WHEN** the agent boots after a crash mid-WAL-append (partial record at file tail)
-- **THEN** `scan_for_last_valid_seq` SHALL detect the crc-mismatched partial record AND truncate it; `last_persisted_seq` SHALL equal the seq of the last valid (crc-good) record
+- **WHEN** the agent boots after a crash mid-append (a partial entry at a stripe's tail)
+- **THEN** the segment scan SHALL detect the partial entry AND end the segment before it; `last_persisted_seq` SHALL equal the seq of the Cell's last valid (crc-good) record
 
 #### Scenario: Boot recovers from crash during snapshot rename
 
@@ -605,8 +607,8 @@ On agent boot, after `Flezha.Boot.StatePathMigrator.migrate/0` runs, `Flezha.Sta
 
 #### Scenario: Boot recovers from crash during retention rewrite
 
-- **WHEN** the agent boots after a crash during the retention sweeper's WAL rewrite, leaving `cell_key.wal.rewriting`
-- **THEN** boot SHALL unlink the `.rewriting` file; the original WAL is intact; the next sweeper tick re-runs the rewrite idempotently
+- **WHEN** the agent boots after a crash during the retention sweeper's cut
+- **THEN** the Cell SHALL read either the records before the cut or after it, never a partial cut, and the next sweeper tick SHALL cut again idempotently
 
 #### Scenario: A dedup file ahead of the lineage record wins the epoch
 
@@ -984,7 +986,7 @@ When the SDK evicts a Cell due to dynamic-mode idle-TTL eviction (see `relay-tas
 
 ### Requirement: Per-Cell state delete RPC
 
-The agent SHALL accept a `delete_cell_state` data-stream frame whose body is the structured `cell_id`. On receipt the agent SHALL: (1) stop any per-Cell `WalWriter` for that cell_id and drop its pending `FsyncBatcher` dirty mark; (2) remove the `{key}.wal`, `{key}.snap.{seq}` (all sequences), and `{key}.outbox.dedup` files. Delete SHALL be idempotent: a delete for a cell_id with no files SHALL succeed.
+The agent SHALL accept a `delete_cell_state` data-stream frame whose body is the structured `cell_id`. On receipt the agent SHALL: (1) stop any per-Cell `WalWriter` for that cell_id and drop its pending `FsyncBatcher` dirty mark; (2) drop the Cell's records from the shared logs with a synced `drop` entry, and remove the `{key}.snap.{seq}` (all sequences) and `{key}.outbox.dedup` files. Delete SHALL be idempotent: a delete for a cell_id with no records or files SHALL succeed.
 
 The delete is reachable via two paths:
 
@@ -993,7 +995,7 @@ The delete is reachable via two paths:
 
 #### Scenario: Delete removes existing files
 - **WHEN** the agent receives `delete_cell_state` for a cell_id that has WAL and snapshot files on disk
-- **THEN** the agent SHALL stop the per-Cell processes and remove all three file types
+- **THEN** the agent SHALL stop the per-Cell processes, drop its records and remove its snapshot and outbox files
 
 #### Scenario: Delete is idempotent for nonexistent cell
 - **WHEN** the agent receives `delete_cell_state` for a cell_id with no on-disk state
@@ -1001,7 +1003,7 @@ The delete is reachable via two paths:
 
 #### Scenario: CLI delete returns confirmation
 - **WHEN** a user runs `flz state delete <relay/tasklet/key>` against a Cell with on-disk state
-- **THEN** `Flezha.State.Supervisor.delete_cell/1` SHALL remove the files and return `{:ok, %{cell_id, status: :ok}}`, and the CLI SHALL exit 0
+- **THEN** `Flezha.State.Supervisor.delete_cell/1` SHALL drop the records, remove the files and return `{:ok, %{cell_id, status: :ok}}`, and the CLI SHALL exit 0
 
 ### Requirement: Atomic effect record type in the per-Cell WAL
 
@@ -1825,3 +1827,99 @@ storage unless the relay is live or kept.
   remote tier
 - **THEN** it SHALL answer that no persisted state exists and SHALL write nothing under the
   state root
+
+### Requirement: A node keeps every Cell's records in a fixed number of shared logs
+
+The agent SHALL keep every Cell's records, and every steps instance's task journal, in `N` shared append-only logs (stripes), `N = FLEZHA_STATE_LOG_STRIPES`, by default the online scheduler count capped at 16. A Cell SHALL append to stripe `crc32(key) mod N`. Each stripe SHALL be a run of segment files under `<state_root>/_log/<stripe>/`, each preallocated to `state_log_segment_bytes` (default 64 MiB), so an append does not change a file's size. Every entry SHALL be `[len u32][kind u8][cell_no u32][body][crc32 u32]`; a `declare` entry SHALL name the Cell a `cell_no` stands for in its segment, and a record entry's body SHALL be the record's `RecordFrame` bytes unchanged. A full segment SHALL be sealed with a footer listing its Cells' record runs and control entries, and SHALL then be read-only. Segment I/O SHALL run in `flz_nif` on one thread per stripe, an append SHALL return without waiting for disk, and no Cell SHALL hold a file handle. Every sync a writer asks of a stripe while the stripe is writing SHALL be answered by the stripe's next single `fdatasync`, once everything appended before the ask is durable. A write or sync error SHALL stop the stripe until the log is next opened; a disk with no room for the next segment SHALL refuse the append that needs it, and the stripe SHALL take appends again once there is room.
+
+#### Scenario: Cells share a stripe's segment
+
+- **WHEN** two Cells of the same stripe each append records, interleaved
+- **THEN** both Cells' records SHALL be in that stripe's segment, each Cell's after a `declare` entry naming it, and reading each Cell SHALL answer only its own records, in seq order
+
+#### Scenario: A restart with another stripe count reads old records
+
+- **GIVEN** a node that wrote Cells with one stripe count
+- **WHEN** it restarts with another
+- **THEN** every Cell's records and every cut SHALL read as before, and new appends SHALL go to the stripe the new count gives
+
+#### Scenario: Boot reads footers and scans only unsealed segments
+
+- **WHEN** the agent boots with sealed segments and a segment a crash left unsealed
+- **THEN** it SHALL build the index from the sealed segments' footers and a scan of the unsealed one, seal that one, and read every Cell's records from it
+
+#### Scenario: A full disk refuses an append and recovers
+
+- **WHEN** a stripe has no room for its next segment
+- **THEN** the append that needs it SHALL be refused, the writer SHALL keep its records synced so far and refuse its waiters retryably, and once there is room the stripe SHALL take appends again
+
+### Requirement: A cut of a Cell's WAL SHALL be a log entry, and a segment SHALL be reclaimed only when nothing in it is needed
+
+Every cut of a Cell's WAL — compaction's `truncate_up_to`, the retention sweep, an epoch rewind or realign, a Cell delete, a class delete and a move to another identity — SHALL append a `cut`, `rewind`, `drop` or `rename` entry for the Cell to its stripe, and SHALL NOT rewrite any file. A reader SHALL apply control entries in log order. Every `state_log_reclaim_age_ms` a segment holding no live record SHALL be deleted, and a segment older than that whose live bytes are under a quarter of its size SHALL first have its live records copied forward unchanged, synced, before it is deleted. A record that fails its crc SHALL NOT be copied, and the segment holding it SHALL be kept.
+
+#### Scenario: A rewind followed by appends reads as the new history
+
+- **GIVEN** a Cell with records 1–10
+- **WHEN** a rewind to seq 6 is appended and records 7–9 of the new history follow
+- **THEN** reading the Cell SHALL answer records 1–6 and the new 7–9, never the old 7–10
+
+#### Scenario: A segment pinned by one cold Cell is reclaimed
+
+- **GIVEN** a segment past the reclaim age in which only one Cell's single record is still live
+- **WHEN** the reclaimer runs
+- **THEN** that record SHALL be copied forward with the same seq and bytes, the copy SHALL be synced, and only then SHALL the old segment be deleted
+
+#### Scenario: A crash during reclaim loses nothing
+
+- **WHEN** the node is killed after the copy is written and before the old segment is deleted
+- **THEN** after restart the Cell SHALL read the record exactly once
+
+#### Scenario: A record that rots after the open refuses its reads
+
+- **WHEN** a record in a sealed segment fails its crc after the log was opened
+- **THEN** a read of its Cell from that record on SHALL be refused naming the seq, the segment and the offset, and a reclaim SHALL keep that segment
+
+### Requirement: A Cell's records SHALL leave and enter a node as `RecordFrame` bytes
+
+`Flezha.State.CellLog.read(cell_id, from_seq, to_seq)` SHALL answer the Cell's records in that range as concatenated `RecordFrame` bytes, identical to those records in a per-Cell `.wal` file. `CellLog.replace(cell_id, bytes)` SHALL make such bytes all of the Cell's records and answer once they are synced. Restore, time travel, the remote tier's artifacts and the node-to-node transfer SHALL carry a Cell's records as these bytes (`Flezha.State.Ref.records/1`, `put_records/2`), so their payloads and the remote artifact format are unchanged. A copy set aside whole (a replica, an adoption's superseded copy) SHALL keep its records in per-Cell `.wal` files until it goes live.
+
+#### Scenario: A remote artifact keeps its bytes
+
+- **WHEN** the shipper bundles a Cell's records
+- **THEN** the bundle SHALL hold the bytes `CellLog.read/3` answers for them, byte-identical to the same records in a `.wal` file
+
+#### Scenario: A transferred Cell lands in the destination's logs
+
+- **WHEN** a destination pulls a Cell from a source
+- **THEN** the records SHALL become the Cell's records in the destination's shared logs, and the destination SHALL write no `.wal` file
+
+### Requirement: An idle Cell writer SHALL stop
+
+A `WalWriter` with no unsynced record, no sync awaited, no reply owed, no held change, no gap open, no refusal, no outbox entry pending or awaiting confirmation, no remote ship owed and an empty mailbox SHALL stop once `state_writer_idle_ms` (default 60 000) has passed without a Change. The next request SHALL start it again from the log, with the same `last_persisted_seq`, epoch and cursors.
+
+#### Scenario: A stopped writer resumes where it was
+
+- **GIVEN** a Cell whose writer stopped idle at `last_persisted_seq = 40`
+- **WHEN** a frame with `seq = 41` arrives
+- **THEN** a writer SHALL start, accept the frame and answer it as it would have before the stop
+
+#### Scenario: A writer with an outbox entry awaiting does not stop
+
+- **WHEN** a writer is idle past `state_writer_idle_ms` but holds an output not yet confirmed
+- **THEN** it SHALL keep running
+
+### Requirement: A per-Cell `.wal` file from an older build SHALL be imported once
+
+At boot, before any writer starts, and when a Cell's writer starts, the agent SHALL read every `<cell_key>.wal` and `task.journal` an older build left with `RecordFrame`'s rule, make its records the Cell's records in the shared logs, sync them, and only then remove the file. A torn tail SHALL be dropped. A file holding a record that fails its crc with records behind it SHALL stay in place, and the Cell's writer SHALL refuse to serve and report it.
+
+#### Scenario: An upgraded node keeps its Cells
+
+- **GIVEN** a node upgraded from a build that wrote `MarketRelay/s1/k1.wal` with seqs 1–20 and a steps instance's `task.journal`
+- **WHEN** the node boots
+- **THEN** the Cell and the journal SHALL read their records from the shared logs, and neither file SHALL exist
+
+#### Scenario: A crash during import imports again, once
+
+- **WHEN** the node is killed after the import synced and before the file was removed
+- **THEN** after restart the Cell SHALL hold its records once, and the file SHALL be removed
+

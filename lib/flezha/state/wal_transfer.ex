@@ -15,13 +15,14 @@ defmodule Flezha.State.WalTransfer do
   reads, so a source that dies mid-transfer fails the pull instead of stranding
   a half-written file: `manifest/1` and `read_chunk/3` run on the source,
   `pull_cell/3` on the destination, through a fsynced-then-renamed
-  `.transferring` sibling. A failure removes the artefact and leaves the
+  `.transferring` sibling. Records travel under their WAL's name
+  (`Flezha.State.Ref.records/1`) and land through `Flezha.State.Ref.put_records/2`. A failure removes the artefact and leaves the
   destination cold, never half-restored. One-shot per reference per migration;
   this is NOT ongoing replication.
   """
 
   alias Flezha.Config.Durations
-  alias Flezha.State.{Paths, RecordFrame, Ref}
+  alias Flezha.State.{CellLog, Paths, RecordFrame, Ref}
 
   @chunk_bytes 64 * 1024
 
@@ -29,12 +30,13 @@ defmodule Flezha.State.WalTransfer do
 
   # ---------- source side (runs via :erpc on the node that holds the files) ----------
 
-  @doc "Basenames of the files `ref` actually has on this node."
+  @doc "Basenames of the files `ref` actually has on this node, its records under its WAL's."
   @spec manifest(ref()) :: [binary()]
   def manifest(ref) do
-    ref
-    |> Ref.files()
-    |> Enum.filter(&File.regular?/1)
+    wal = Ref.wal_path(ref)
+    records = if match?({:ok, <<_, _::binary>>}, Ref.records(ref)), do: [wal], else: []
+
+    (records ++ Enum.filter(Ref.files(ref) -- [wal], &File.regular?/1))
     |> Enum.map(&Path.basename/1)
   end
 
@@ -48,8 +50,13 @@ defmodule Flezha.State.WalTransfer do
   def read_chunk(ref, name, offset)
       when is_binary(name) and is_integer(offset) and offset >= 0 do
     case Ref.file_path(ref, name) do
-      nil -> {:error, :not_in_manifest}
-      path -> RecordFrame.read_at(path, offset, @chunk_bytes)
+      nil ->
+        {:error, :not_in_manifest}
+
+      path ->
+        if path == Ref.wal_path(ref),
+          do: Ref.records_at(ref, offset, @chunk_bytes),
+          else: RecordFrame.read_at(path, offset, @chunk_bytes)
     end
   end
 
@@ -147,9 +154,10 @@ defmodule Flezha.State.WalTransfer do
 
   def move_cell(source_node, source, destination)
       when source_node in [nil] or source_node == node() do
+    records = move_records(source, destination)
     files = Enum.filter(Ref.files(source), &File.exists?/1)
 
-    if files == [] do
+    if files == [] and records == 0 do
       {:ok, 0}
     else
       moved =
@@ -164,8 +172,8 @@ defmodule Flezha.State.WalTransfer do
           end
         end)
 
-      emit(:wal_moved, %{ref: source, destination: destination, files: moved})
-      {:ok, moved}
+      emit(:wal_moved, %{ref: source, destination: destination, files: moved + records})
+      {:ok, moved + records}
     end
   end
 
@@ -196,6 +204,18 @@ defmodule Flezha.State.WalTransfer do
     kind, reason -> {:error, {kind, reason}}
   end
 
+  # A Cell's records move within the log; another kind's go with its files.
+  defp move_records({:cell, from}, {:cell, to}) do
+    if CellLog.any?(from) do
+      :ok = CellLog.rename(from, to)
+      1
+    else
+      0
+    end
+  end
+
+  defp move_records(_source, _destination), do: 0
+
   defp pull_all(source_node, ref, names, timeout, destination) do
     Enum.reduce_while(names, {:ok, 0}, fn name, {:ok, done} ->
       case pull_file(source_node, ref, name, timeout, destination) do
@@ -225,13 +245,29 @@ defmodule Flezha.State.WalTransfer do
         {:error, {:unknown_file, name}}
 
       dest ->
-        File.mkdir_p!(Path.dirname(dest))
+        if dest == Ref.wal_path(destination),
+          do: pull_records(source_node, ref, name, timeout, destination),
+          else: pull_into(source_node, ref, name, timeout, dest)
+    end
+  end
 
-        Paths.atomic_install(
-          dest,
-          &copy_chunks(source_node, ref, name, &1, 0, timeout),
-          :wal_transfer
-        )
+  defp pull_into(source_node, ref, name, timeout, dest) do
+    File.mkdir_p!(Path.dirname(dest))
+
+    Paths.atomic_install(
+      dest,
+      &copy_chunks(source_node, ref, name, &1, 0, timeout),
+      :wal_transfer
+    )
+  end
+
+  # The records arrive whole before they land, so a failed pull lands none.
+  defp pull_records(source_node, ref, name, timeout, destination) do
+    {:ok, buffer} = StringIO.open("", encoding: :latin1)
+
+    with :ok <- copy_chunks(source_node, ref, name, buffer, 0, timeout) do
+      {:ok, {"", bytes}} = StringIO.close(buffer)
+      Ref.put_records(destination, bytes)
     end
   end
 

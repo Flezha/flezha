@@ -114,18 +114,18 @@ defmodule FlezhaTest.State.WalTransferTest do
     # tasklet and key but changes OWNER, so it lands under a different
     # Relay class — and the peer's copy may only go once ours is safe.
     {class, tasklet, key} = source = seed_cell("moveacross")
-    source_bytes = File.read!(Paths.wal_path(source))
+    source_bytes = Flezha.State.TestHelpers.records!(source)
     destination = {class <> "_moved", tasklet, key}
     move_root_to_peer(peer)
 
     # The peer took the root this node was on, so the files live there and
     # nowhere here once this node moves off it.
-    refute File.exists?(Paths.wal_path(source))
+    refute Flezha.State.CellLog.any?(source)
 
     assert {:ok, files} = WalTransfer.move_cell(peer, {:cell, source}, {:cell, destination})
     assert files > 0
 
-    assert File.read!(Paths.wal_path(destination)) == source_bytes
+    assert Flezha.State.TestHelpers.records!(destination) == source_bytes
     refute File.exists?(Paths.wal_path(destination) <> ".transferring")
 
     # The peer does not hold it — the delete runs only after the rename.
@@ -134,7 +134,7 @@ defmodule FlezhaTest.State.WalTransferTest do
     # Re-running is a no-op: the source is gone, so nothing is owed and the
     # destination is untouched. That is what makes a crashed rescale re-runnable.
     assert {:ok, 0} = WalTransfer.move_cell(peer, {:cell, source}, {:cell, destination})
-    assert File.read!(Paths.wal_path(destination)) == source_bytes
+    assert Flezha.State.TestHelpers.records!(destination) == source_bytes
   end
 
   @tag :multi_node
@@ -165,13 +165,13 @@ defmodule FlezhaTest.State.WalTransferTest do
   @tag :multi_node
   test "a same-id move from a peer pulls the cell and removes the peer's copy", %{peer: peer} do
     cell_id = seed_cell("sameid")
-    source_bytes = File.read!(Paths.wal_path(cell_id))
+    source_bytes = Flezha.State.TestHelpers.records!(cell_id)
     %{id: id, landed: false} = Lineage.read(cell_id).record
     move_root_to_peer(peer)
 
     assert {:ok, files} = WalTransfer.move_cell(peer, {:cell, cell_id}, {:cell, cell_id})
     assert files > 0
-    assert File.read!(Paths.wal_path(cell_id)) == source_bytes
+    assert Flezha.State.TestHelpers.records!(cell_id) == source_bytes
     assert :erpc.call(peer, WalTransfer, :manifest, [{:cell, cell_id}]) == []
     # Another controller's copy: the Cell's next writer mints over it.
     assert %{id: ^id, landed: true} = Lineage.read(cell_id).record
@@ -189,14 +189,14 @@ defmodule FlezhaTest.State.WalTransferTest do
     {:ok, 0} = InputLog.append(class, "m", %{})
     FsyncBatcher.flush_now()
 
-    journal_bytes = File.read!(Paths.journal_path(class))
+    journal_bytes = TestHelpers.records!(Paths.journal_id(class))
     log_bytes = File.read!(Paths.input_log_path(class))
 
     move_root_to_peer(peer)
     WalTransfer.pull_relay(peer, class)
 
-    assert File.exists?(Paths.wal_path(cell_id))
-    assert File.read!(Paths.journal_path(class)) == journal_bytes
+    assert Flezha.State.CellLog.any?(cell_id)
+    assert TestHelpers.records!(Paths.journal_id(class)) == journal_bytes
     assert File.read!(Paths.input_log_path(class)) == log_bytes
   end
 
@@ -205,7 +205,7 @@ defmodule FlezhaTest.State.WalTransferTest do
   test "says when the node a relay moves from cannot be asked" do
     {class, cell_id} = class_and_cell("unreachable")
     TestHelpers.write_wal(cell_id, 0..3, "local")
-    local = File.read!(Paths.wal_path(cell_id))
+    local = Flezha.State.TestHelpers.records!(cell_id)
     on_exit(NodeTestHelper.override_log_level(:warning))
 
     log =
@@ -215,7 +215,7 @@ defmodule FlezhaTest.State.WalTransferTest do
 
     assert log =~ "could not be asked for its copy"
     assert log =~ "the local copy is bound unchecked"
-    assert File.read!(Paths.wal_path(cell_id)) == local
+    assert Flezha.State.TestHelpers.records!(cell_id) == local
   end
 
   describe "a relay moving back to a node that kept a copy" do
@@ -230,13 +230,13 @@ defmodule FlezhaTest.State.WalTransferTest do
       TestHelpers.write_wal(cell_id, 0..3, "stale")
 
       assert :ok = Adoption.adopt_newest(class, {:node, peer})
-      assert File.read!(Paths.wal_path(cell_id)) == newer
+      assert Flezha.State.TestHelpers.records!(cell_id) == newer
       refute File.exists?(Paths.aside_path(class, :set_aside))
 
       TestHelpers.append_wal(cell_id, 6..7, "local")
-      local = File.read!(Paths.wal_path(cell_id))
+      local = Flezha.State.TestHelpers.records!(cell_id)
       assert :ok = Adoption.adopt_newest(class, {:node, peer})
-      assert File.read!(Paths.wal_path(cell_id)) == local
+      assert Flezha.State.TestHelpers.records!(cell_id) == local
     end
 
     # fails when: a writer a relay stopped before its writers closed stays
@@ -255,7 +255,7 @@ defmodule FlezhaTest.State.WalTransferTest do
       assert :ok = Adoption.adopt_newest(class, {:node, peer})
 
       assert_received {:DOWN, ^ref, :process, ^writer, :normal}
-      assert File.read!(Paths.wal_path(cell_id)) == newer
+      assert Flezha.State.TestHelpers.records!(cell_id) == newer
       refute File.exists?(Paths.outbox_dedup_path(cell_id))
     end
 
@@ -279,7 +279,7 @@ defmodule FlezhaTest.State.WalTransferTest do
 
       assert_received {:late, late, ref}
       assert_received {:DOWN, ^ref, :process, ^late, :normal}
-      assert File.read!(Paths.wal_path(cell_id)) == newer
+      assert Flezha.State.TestHelpers.records!(cell_id) == newer
     end
 
     # fails when: the adoption swaps the files of a relay another
@@ -289,7 +289,7 @@ defmodule FlezhaTest.State.WalTransferTest do
       with_source_copy(cell_id, 0..5)
       move_root_to_peer(peer)
       TestHelpers.write_wal(cell_id, 0..3, "stale")
-      stale = File.read!(Paths.wal_path(cell_id))
+      stale = Flezha.State.TestHelpers.records!(cell_id)
       bound = spawn_link(fn -> Process.sleep(:infinity) end)
       :ok = Flezha.Relay.ClassRegistry.put_overwatch(class, bound, nil)
       on_exit(fn -> Flezha.Relay.ClassRegistry.delete(class) end)
@@ -298,7 +298,7 @@ defmodule FlezhaTest.State.WalTransferTest do
       log = capture_log(fn -> assert :ok = Adoption.adopt_newest(class, {:node, peer}) end)
 
       assert log =~ "the relay is bound on this node; the local copy stays"
-      assert File.read!(Paths.wal_path(cell_id)) == stale
+      assert Flezha.State.TestHelpers.records!(cell_id) == stale
     end
 
     # fails when: a bind task adopting for the Overwatch it binds reads that
@@ -314,7 +314,7 @@ defmodule FlezhaTest.State.WalTransferTest do
       on_exit(fn -> Flezha.Relay.ClassRegistry.delete(class) end)
 
       assert :ok = Adoption.adopt_newest(class, {:node, peer}, bound)
-      assert File.read!(Paths.wal_path(cell_id)) == newer
+      assert Flezha.State.TestHelpers.records!(cell_id) == newer
     end
 
     # fails when: the incoming copy must hold every reference the local one
@@ -329,12 +329,12 @@ defmodule FlezhaTest.State.WalTransferTest do
       TestHelpers.write_wal(cell_id, 0..5, "source")
       carl = {class, "task", "carl"}
       TestHelpers.write_wal(carl, 0..2, "only_here")
-      carl_bytes = File.read!(Paths.wal_path(carl))
+      carl_bytes = Flezha.State.TestHelpers.records!(carl)
 
       assert :ok = Adoption.adopt_newest(class, {:node, peer})
 
-      assert File.read!(Paths.wal_path(cell_id)) == source
-      assert File.read!(Paths.wal_path(carl)) == carl_bytes
+      assert Flezha.State.TestHelpers.records!(cell_id) == source
+      assert Flezha.State.TestHelpers.records!(carl) == carl_bytes
     end
 
     # fails when: each reference is decided alone, so the Cells come from the
@@ -347,7 +347,10 @@ defmodule FlezhaTest.State.WalTransferTest do
       move_root_to_peer(peer)
       TestHelpers.write_wal(cell_id, 0..3, "stale")
       File.write!(Paths.input_log_path(class), TestHelpers.wal_records(0..3, "stale"))
-      stale = {File.read!(Paths.wal_path(cell_id)), File.read!(Paths.input_log_path(class))}
+
+      stale =
+        {Flezha.State.TestHelpers.records!(cell_id), File.read!(Paths.input_log_path(class))}
+
       # The source's log is judged newer and then does not come over.
       pull_only(cell_id)
 
@@ -358,7 +361,7 @@ defmodule FlezhaTest.State.WalTransferTest do
 
       assert log =~ "did not land whole; the local copy stays"
 
-      assert {File.read!(Paths.wal_path(cell_id)), File.read!(Paths.input_log_path(class))} ==
+      assert {Flezha.State.TestHelpers.records!(cell_id), File.read!(Paths.input_log_path(class))} ==
                stale
 
       refute File.exists?(Paths.aside_path(class, :set_aside))
@@ -376,7 +379,7 @@ defmodule FlezhaTest.State.WalTransferTest do
       :ok = TaskJournal.append_iter_committed(class, 0, 0, [])
       FsyncBatcher.flush_now()
       move_root_to_peer(peer)
-      refute File.exists?(Paths.wal_path(cell_id))
+      refute Flezha.State.CellLog.any?(cell_id)
       # The Cells come before the journal (`Paths.durable_refs/1`); the source
       # stops answering in between.
       pull_only(cell_id)
@@ -386,8 +389,8 @@ defmodule FlezhaTest.State.WalTransferTest do
       log =
         capture_log(fn -> assert :not_landed = Adoption.adopt_newest(class, {:node, peer}) end)
 
-      refute File.exists?(Paths.journal_path(class))
-      refute File.exists?(Paths.wal_path(cell_id))
+      refute Flezha.State.CellLog.any?(Paths.journal_id(class))
+      refute Flezha.State.CellLog.any?(cell_id)
       refute File.exists?(Paths.class_dir(class))
       refute File.exists?(Paths.aside_path(class, :set_aside))
       assert log =~ "did not land whole"
@@ -411,15 +414,15 @@ defmodule FlezhaTest.State.WalTransferTest do
       log =
         capture_log(fn ->
           rebound = Replay.adopt_moved_state(state, relay)
-          refute File.exists?(Paths.wal_path(cell_id))
+          refute Flezha.State.CellLog.any?(cell_id)
           # The source answers again; the relay's next bind on this node.
           stub(WalTransfer, :pull_relay, &call_original(WalTransfer, :pull_relay, [&1, &2]))
           Replay.adopt_unlanded_state(%Overwatch{state | builder: rebound}, rebound, self())
         end)
 
       assert log =~ "did not land whole"
-      assert File.read!(Paths.wal_path(cell_id)) == source
-      assert File.exists?(Paths.journal_path(class))
+      assert Flezha.State.TestHelpers.records!(cell_id) == source
+      assert Flezha.State.CellLog.any?(Paths.journal_id(class))
     end
 
     # fails when: the source kept after a pull that did not land is pulled
@@ -436,11 +439,11 @@ defmodule FlezhaTest.State.WalTransferTest do
 
       {rebound, _log} = with_log(fn -> Replay.adopt_moved_state(state, relay) end)
       TestHelpers.write_wal(cell_id, 0..1, "turn")
-      turns = File.read!(Paths.wal_path(cell_id))
+      turns = Flezha.State.TestHelpers.records!(cell_id)
       stub(WalTransfer, :pull_relay, &call_original(WalTransfer, :pull_relay, [&1, &2]))
 
       next = Replay.adopt_unlanded_state(%Overwatch{state | builder: rebound}, rebound, self())
-      assert File.read!(Paths.wal_path(cell_id)) == turns
+      assert Flezha.State.TestHelpers.records!(cell_id) == turns
       refute Keyword.has_key?(next.opts, :state_source_node)
     end
 
@@ -453,7 +456,7 @@ defmodule FlezhaTest.State.WalTransferTest do
       TestHelpers.write_wal(cell_id, 0..5, "local")
 
       assert :ok = Adoption.adopt_newest(class, {:node, peer})
-      assert File.read!(Paths.wal_path(cell_id)) == source
+      assert Flezha.State.TestHelpers.records!(cell_id) == source
     end
   end
 
@@ -464,7 +467,7 @@ defmodule FlezhaTest.State.WalTransferTest do
 
   defp with_source_copy(cell_id, seqs) do
     TestHelpers.write_wal(cell_id, seqs, "source")
-    File.read!(Paths.wal_path(cell_id))
+    Flezha.State.TestHelpers.records!(cell_id)
   end
 
   # Of the source's copy only `cell_id` comes over.
@@ -487,18 +490,18 @@ defmodule FlezhaTest.State.WalTransferTest do
   @tag :multi_node
   test "a cell's files are pulled from a peer controller into this node's tree", %{peer: peer} do
     cell_id = {class, _, _} = seed_cell("xnode")
-    source_bytes = File.read!(Paths.wal_path(cell_id))
+    source_bytes = Flezha.State.TestHelpers.records!(cell_id)
 
     # The peer is handed the CURRENT state_root, so it is the node holding the
     # files. Moving this node's root afterwards makes the pull a genuine
     # cross-tree copy rather than a file onto itself.
     move_root_to_peer(peer)
 
-    refute File.exists?(Paths.wal_path(cell_id))
+    refute Flezha.State.CellLog.any?(cell_id)
 
     assert 1 = WalTransfer.pull_relay(peer, class)
 
-    assert File.read!(Paths.wal_path(cell_id)) == source_bytes
+    assert Flezha.State.TestHelpers.records!(cell_id) == source_bytes
     # The staging artefact never survives a successful pull.
     refute File.exists?(Paths.wal_path(cell_id) <> ".transferring")
   end

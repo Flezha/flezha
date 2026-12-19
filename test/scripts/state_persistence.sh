@@ -4,9 +4,8 @@
 # Verifies the data-plane half of the `durability-cell-state`
 # contract (see `docs/internal/state_persistence.md`): with a relay
 # running, plugins attached, and inputs flowing, the controller writes
-# WAL files under the namespaced layout
-# `storage/app/state/<namespace>/<relay_class>/<tasklet_id>/<cell_key>.wal`
-# and `flz state list <relay_class>` surfaces the live cell.
+# the Cells' records into the shared log `storage/app/state/_log/<stripe>/`,
+# no per-Cell `.wal`, and `flz state list <relay_class>` surfaces the live cell.
 #
 # `relay_class` is NOT the factory id: `Overwatch.relay_class/1`
 # falls back to the relay's own id, so the class level on disk — and
@@ -34,7 +33,7 @@
 #     belong to `relay-inspection` and the time-travel CLI, `rotate`
 #     to `cell-compaction`; wiring them in is those capabilities' job, not
 #     this one's. Note `state at` takes the DECODED cell key, so the
-#     on-disk filename (`_.wal` for the empty key) is not a path fragment.
+#     on-disk name (`_` for the empty key) is not a path fragment.
 #
 # Layout:
 #   * dedicated compose project name so it does not collide with the
@@ -441,28 +440,28 @@ await_flz_output "plugin '${PLUGIN_WS_ID}' is in 'flz relay info'" "${PLUGIN_WS_
 await_flz_output "'flz state list ${RELAY_ID}' reports cells" '"cell_key"' 30 \
   state list "${RELAY_ID}" --output json
 
-# The namespaced layout itself, not merely "some file exists": a WAL under
-# `<state_root>/<namespace>/<relay_class>/<tasklet_id>/<key>.wal` is
-# what `Flezha.State.Paths.class_dir/1` promises, and asserting the shape
-# is what catches the layout moving out from under the contract.
-CLASS_DIR="${STATE_DIR}/${DEMO_NAMESPACE}/${RELAY_ID}"
-note "verifying the namespaced WAL layout under ${CLASS_DIR}"
-mapfile -t WAL_FILES < <(find "${CLASS_DIR}" -mindepth 2 -maxdepth 2 -type f -name '*.wal' 2>/dev/null)
-if [ "${#WAL_FILES[@]}" -eq 0 ]; then
-  diag "FAIL: no <tasklet_id>/<key>.wal under ${CLASS_DIR} — persistence not engaged"
+# The layout itself, not merely "some file exists": the records in segments
+# under `<state_root>/_log/<stripe>/`, and no per-Cell `.wal` anywhere,
+# is what `Flezha.State.CellLog` promises; asserting the shape is what
+# catches the layout moving out from under the contract.
+note "verifying the shared log layout under ${STATE_DIR}/_log"
+mapfile -t SEGMENTS < <(find "${STATE_DIR}/_log" -mindepth 2 -maxdepth 2 -type f -name '*.seg' 2>/dev/null)
+mapfile -t WAL_FILES < <(find "${STATE_DIR}" -type f -name '*.wal' 2>/dev/null)
+if [ "${#SEGMENTS[@]}" -eq 0 ] || [ "${#WAL_FILES[@]}" -ne 0 ]; then
+  diag "FAIL: ${#SEGMENTS[@]} log segment(s) and ${#WAL_FILES[@]} per-Cell .wal file(s)"
   find "${STATE_DIR}" 2>/dev/null | sed 's/^/  /' >&2
   exit 1
 fi
-note "${#WAL_FILES[@]} WAL file(s) in the expected layout:"
-printf '  %s\n' "${WAL_FILES[@]}"
+note "${#SEGMENTS[@]} log segment(s), no per-Cell .wal:"
+printf '  %s\n' "${SEGMENTS[@]}"
 
 note "PASS: per-Cell state persistence is engaged"
 note "  relay='${RELAY_ID}' (factory='${FACTORY_ID}') in namespace '${DEMO_NAMESPACE}'"
 note "  plugins enabled=${PLUGIN_WS_ID},${PLUGIN_SINK_ID} (presence asserted for ${PLUGIN_WS_ID})"
 note ""
 note "Scope notes:"
-note "  * This script verifies the data-plane WAL is being written under the"
-note "    namespaced layout and that 'flz state list' surfaces the live cell."
+note "  * This script verifies the data-plane records are written to the"
+note "    shared log and that 'flz state list' surfaces the live cell."
 note "  * It does NOT exercise a controller-side BEAM restart. The controller"
 note "    does not auto-recreate relays after its own BEAM restarts (only"
 note "    SDK/runner restarts trigger the SDK-side RestoreInitState handshake"

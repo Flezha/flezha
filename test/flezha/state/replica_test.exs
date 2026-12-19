@@ -106,7 +106,7 @@ defmodule FlezhaTest.State.ReplicaTest do
         Replica.put_lag(node(), nil)
       end)
 
-      %{sender: sender, wal: File.read!(Paths.wal_path(ctx.cell))}
+      %{sender: sender, wal: TestHelpers.records!(ctx.cell)}
     end
 
     # fails when: bytes past the published synced length leave the owner, or
@@ -230,7 +230,7 @@ defmodule FlezhaTest.State.ReplicaTest do
     setup ctx do
       replica = {ctx.class <> ".replica", "task", "k"}
       TestHelpers.write_wal(replica, 0..5, "replica")
-      %{replica: File.read!(Paths.wal_path(replica))}
+      %{replica: Flezha.State.TestHelpers.records!(replica)}
     end
 
     # fails when: a copy of another controller's relay reads as a class this
@@ -249,7 +249,9 @@ defmodule FlezhaTest.State.ReplicaTest do
 
       assert :ok = Adoption.adopt_newest(ctx.class, :backend)
 
-      assert File.read!(Paths.wal_path(ctx.cell)) == ctx.replica
+      # Promoted: the records are in the shared logs, not in a `.wal` left behind.
+      assert Flezha.State.CellLog.read(ctx.cell) == {:ok, ctx.replica}
+      refute File.exists?(Paths.wal_path(ctx.cell))
       refute File.dir?(Paths.class_dir(ctx.class <> ".replica"))
     end
 
@@ -262,7 +264,9 @@ defmodule FlezhaTest.State.ReplicaTest do
 
       assert :ok = Adoption.adopt_newest(ctx.class, :backend)
 
-      assert File.read!(Paths.wal_path(ctx.cell)) == TestHelpers.wal_records(0..9, "backend")
+      assert Flezha.State.TestHelpers.records!(ctx.cell) ==
+               TestHelpers.wal_records(0..9, "backend")
+
       refute File.dir?(Paths.class_dir(ctx.class <> ".replica"))
     end
 
@@ -280,7 +284,7 @@ defmodule FlezhaTest.State.ReplicaTest do
       assert_raise RuntimeError, fn -> Adoption.adopt_newest(ctx.class, :backend) end
       assert :ok = Adoption.adopt_newest(ctx.class, :backend)
 
-      assert File.read!(Paths.wal_path(ctx.cell)) == TestHelpers.wal_records(0..1, "old")
+      assert Flezha.State.TestHelpers.records!(ctx.cell) == TestHelpers.wal_records(0..1, "old")
     end
   end
 
@@ -303,6 +307,8 @@ defmodule FlezhaTest.State.ReplicaTest do
   end
 
   defp copy_files(ref, copy) do
+    {:ok, records} = Ref.records(ref)
+    :ok = Ref.put_records(copy, records)
     present = Enum.filter(Ref.files(ref), &File.exists?/1)
 
     for path <- present, to = Ref.file_path(copy, Path.basename(path)) do
@@ -310,6 +316,6 @@ defmodule FlezhaTest.State.ReplicaTest do
       File.cp!(path, to)
     end
 
-    {:ok, length(present)}
+    {:ok, length(present) + 1}
   end
 end

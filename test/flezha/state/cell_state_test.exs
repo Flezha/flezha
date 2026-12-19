@@ -6,7 +6,7 @@ defmodule Flezha.State.RestoreTest do
 
   alias Flezha.Relay.Replay
   alias Flezha.State.Frame
-  alias Flezha.State.{Paths, RecordFrame, Restore, Snapshot, Supervisor, TestHelpers, WalWriter}
+  alias Flezha.State.{Paths, Restore, Snapshot, Supervisor, TestHelpers, WalWriter}
 
   setup do
     %{cell_id: TestHelpers.sample_cell_id("rest_" <> uniq())}
@@ -68,10 +68,7 @@ defmodule Flezha.State.RestoreTest do
     for n <- 0..2, do: :ok = WalWriter.append(srv, n, header, "x" <> Integer.to_string(n))
     TestHelpers.close_and_await(srv, pid)
 
-    path = Paths.wal_path(pid)
-    [_first, second, _third] = TestHelpers.record_offsets(path)
-    size = RecordFrame.file_size(path)
-    TestHelpers.corrupt_record_body(path, second)
+    TestHelpers.corrupt_logged(pid, Frame.encode_record(1, header, "x1"))
 
     log =
       capture_log(fn ->
@@ -83,7 +80,6 @@ defmodule Flezha.State.RestoreTest do
       end)
 
     assert log =~ ~r/record_frame_refused .*reason=crc_mismatch/
-    assert RecordFrame.file_size(path) == size
 
     # The one place the awaited restore's answer is read parks the relay on
     # a reported refusal — the controller's own reader now produces one.
@@ -105,16 +101,15 @@ defmodule Flezha.State.RestoreTest do
              ~r/\[flezha_state\] restore_refused .*reason=.*crc_mismatch.*runner=exec-absent/
   end
 
-  test "a corrupt LAST record is the torn tail the writer repairs, and still ships",
+  test "a leftover WAL's corrupt LAST record is a torn tail its import drops, and still ships",
        %{cell_id: pid} do
     header = TestHelpers.stub_header()
-    {:ok, srv} = Supervisor.find_or_start(pid)
-    for n <- 0..2, do: :ok = WalWriter.append(srv, n, header, "x" <> Integer.to_string(n))
-    TestHelpers.close_and_await(srv, pid)
-
-    path = Paths.wal_path(pid)
+    records = for n <- 0..2, do: Frame.encode_record(n, header, "x" <> Integer.to_string(n))
+    path = TestHelpers.write_legacy_wal(pid, records)
     [_first, _second, last] = TestHelpers.record_offsets(path)
     TestHelpers.corrupt_record_body(path, last)
+    {:ok, srv} = Supervisor.find_or_start(pid)
+    TestHelpers.close_and_await(srv, pid)
 
     # Nothing complete can begin after it, so the proof holds and the payload
     # is the records before it — not a refusal.
@@ -131,7 +126,7 @@ defmodule Flezha.State.SnapshotTest do
   # async: false: writes Application env; a shared on-disk root; node-global tables.
   use FlezhaTest.StateCase, async: false
 
-  alias Flezha.State.{Paths, RecordFrame, Snapshot, Supervisor, TestHelpers, WalWriter}
+  alias Flezha.State.{CellLog, Paths, Snapshot, Supervisor, TestHelpers, WalWriter}
 
   setup do
     %{cell_id: TestHelpers.sample_cell_id("snap_" <> uniq())}
@@ -153,12 +148,9 @@ defmodule Flezha.State.SnapshotTest do
 
     {:ok, _} = TestHelpers.compact(pid, 3, header, "snap@3")
 
-    # WAL retains records 4, 5.
-    {:ok, dev} = :file.open(Paths.wal_path(pid), [:raw, :read, :binary])
-    assert {:ok, 4, _, "x4", c1} = RecordFrame.decode_record(dev, 0)
-    assert {:ok, 5, _, "x5", c2} = RecordFrame.decode_record(dev, c1)
-    assert {:error, _, _} = RecordFrame.decode_record(dev, c1 + c2)
-    :file.close(dev)
+    # The log retains records 4, 5.
+    assert {:ok, [{5, "x5"}, {4, "x4"}]} =
+             CellLog.fold(pid, [], fn {seq, _h, body}, acc -> {:cont, [{seq, body} | acc]} end)
   end
 
   test "latest_snapshot returns the highest-seq file", %{cell_id: pid} do
@@ -203,7 +195,7 @@ defmodule Flezha.State.TimeTravelTest do
 
   alias Flezha.State.Frame
   alias Flezha.Relay.ClassRegistry
-  alias Flezha.State.{RecordFrame, Snapshot, Supervisor, TestHelpers, TimeTravel, WalWriter}
+  alias Flezha.State.{Snapshot, Supervisor, TestHelpers, TimeTravel, WalWriter}
 
   setup do
     %{cell_id: TestHelpers.sample_cell_id("tt_" <> uniq())}
@@ -306,7 +298,7 @@ defmodule Flezha.State.DeleteCellTest do
     {:ok, _} = StateSnapshot.write_snapshot(pid, 1, header, "snap")
     File.write!(Paths.outbox_dedup_path(pid), "dedup")
 
-    assert File.exists?(Paths.wal_path(pid))
+    assert Flezha.State.CellLog.any?(pid)
     assert Paths.snapshot_paths(pid) != []
     assert File.exists?(Paths.outbox_dedup_path(pid))
     assert List.keymember?(Metrics.snapshot_all(), pid, 0)
@@ -315,7 +307,7 @@ defmodule Flezha.State.DeleteCellTest do
 
     # Writer stopped, every file gone, and no longer listed by its counters.
     assert Supervisor.lookup(pid) == :error
-    refute File.exists?(Paths.wal_path(pid))
+    refute Flezha.State.CellLog.any?(pid)
     assert Paths.snapshot_paths(pid) == []
     refute File.exists?(Paths.outbox_dedup_path(pid))
     refute List.keymember?(Metrics.snapshot_all(), pid, 0)
@@ -340,7 +332,7 @@ defmodule Flezha.State.DeleteCellTest do
     assert {:ok, %{cell_id: ^pid, status: :ok}} = Supervisor.delete_cell(pid)
     # Still no writer, still no files — and no crash.
     assert Supervisor.lookup(pid) == :error
-    refute File.exists?(Paths.wal_path(pid))
+    refute Flezha.State.CellLog.any?(pid)
   end
 end
 
@@ -399,12 +391,12 @@ defmodule Flezha.State.RetentionTest do
   alias Flezha.Relay.ClassRegistry
 
   alias Flezha.State.{
+    CellLog,
     Completion,
     Durable,
     Frame,
     Lineage,
     Paths,
-    RecordFrame,
     Retention,
     Snapshot,
     Supervisor,
@@ -481,8 +473,7 @@ defmodule Flezha.State.RetentionTest do
       :ok = Retention.sweep_cell(pid, 0)
       :ok = WalWriter.append(srv, 5, header, "y5")
 
-      records = RecordFrame.fold_path!(Paths.wal_path(pid), [], &{:cont, [elem(&1, 0) | &2]})
-      assert Enum.reverse(records) == [3, 4, 5]
+      assert TestHelpers.cell_seqs(pid) == [3, 4, 5]
     end
 
     test "a cut with no writer keeps the consumed offset its dropped records carry", %{
@@ -497,9 +488,7 @@ defmodule Flezha.State.RetentionTest do
           Frame.encode_record(seq, header, OutboxCase.effect_body([], offset))
         end
 
-      wal_path = Paths.wal_path(pid)
-      File.mkdir_p!(Path.dirname(wal_path))
-      File.write!(wal_path, wal)
+      TestHelpers.put_records(pid, wal)
       {:ok, _} = Snapshot.write_snapshot(pid, 2, TestHelpers.stub_header(), "snap@2")
       assert WalWriter.consumed_offset_on_disk(pid) == 41
 
@@ -531,7 +520,7 @@ defmodule Flezha.State.RetentionTest do
 
       :ok = Retention.sweep_cell(pid, 0)
 
-      assert File.read!(Paths.wal_path(pid)) == wal
+      assert Flezha.State.TestHelpers.records!(pid) == wal
       assert %{cut: {:above, 0}, progress: %{folded_offset: -1}} = Lineage.read(pid)
     end
   end
@@ -613,7 +602,7 @@ defmodule Flezha.State.RetentionTest do
   end
 
   describe "a tick with nothing to cut" do
-    test "leaves the WAL file untouched", %{cell_id: pid} do
+    test "leaves the Cell's records untouched", %{cell_id: pid} do
       {:ok, _} = Supervisor.find_or_start(pid)
       {:ok, srv} = Supervisor.lookup(pid)
       header = TestHelpers.stub_header()
@@ -622,12 +611,11 @@ defmodule Flezha.State.RetentionTest do
       {:ok, _} = TestHelpers.compact(pid, 4, header, "snap@4")
       # Compaction already cut the WAL to [5, 6]; a retention tick that keeps
       # the latest snapshot has nothing below seq 4 left to remove.
-      {:ok, %{inode: inode}} = File.stat(Paths.wal_path(pid))
+      {:ok, tail} = CellLog.tail(pid)
 
       :ok = Retention.sweep_cell(pid, 6)
 
-      assert {:ok, %{inode: ^inode}} = File.stat(Paths.wal_path(pid)),
-             "a no-op cut must not rewrite (and re-inode) the file"
+      assert CellLog.tail(pid) == {:ok, tail}, "a no-op cut must not log a cut"
 
       assert WalWriter.last_persisted_seq(srv) == 6
     end
@@ -639,12 +627,7 @@ defmodule Flezha.State.RetentionTest do
       {:ok, srv} = Supervisor.lookup(pid)
       header = TestHelpers.stub_header()
 
-      seqs = fn ->
-        RecordFrame.fold_path!(Paths.wal_path(pid), [], fn {s, _, _}, acc ->
-          {:cont, [s | acc]}
-        end)
-        |> Enum.reverse()
-      end
+      seqs = fn -> TestHelpers.cell_seqs(pid) end
 
       for n <- 0..599, do: :ok = WalWriter.append(srv, n, header, "x" <> Integer.to_string(n))
       {:ok, _} = TestHelpers.compact(pid, 400, header, "snap@400")

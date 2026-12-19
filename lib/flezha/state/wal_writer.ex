@@ -1,24 +1,25 @@
 defmodule Flezha.State.WalWriter do
   @moduledoc """
-  Per-Cell `GenServer` wrapping a single open WAL file handle.
+  Per-Cell `GenServer` that appends the Cell's records to the node's shared
+  log (`Flezha.State.CellLog`).
 
-  Each appended record is framed by `Flezha.State.RecordFrame`, which owns the
+  Each appended record is framed by `Flezha.State.Frame`, which owns the
   layout and its crc; nothing here restates either.
 
-  fsync is decoupled from append: the writer registers as dirty with
-  `Flezha.State.FsyncBatcher` which drives the actual `:file.datasync/1`
-  on its tick cadence. High-watermark crossings emit a telemetry event
+  A sync is decoupled from append: the writer registers as dirty with
+  `Flezha.State.FsyncBatcher`, whose tick has it ask its stripe for a sync;
+  every writer asking at once shares the stripe's one `fdatasync`. High-watermark crossings emit a telemetry event
   (`[:flezha, :state, :wal, :backpressure]`) that section-9 wiring picks
   up to ship the wire-level `CellMailboxStatus`.
   """
 
   use GenServer, restart: :transient
-  use Flezha.Process.Timer, keys: [:outbox_retry, :remote_retry]
+  use Flezha.Process.Timer, keys: [:outbox_retry, :remote_retry, :idle]
 
   alias Flezha.Config.Durations
   alias Flezha.State.Frame
   alias Flezha.SDK.SafeCall
-  alias Flezha.State.{Metrics, RecordFrame, Replica, SeqIndex, Snapshot, WriterRegistry}
+  alias Flezha.State.{CellLog, Metrics, Replica, Snapshot, WriterRegistry}
   alias Flezha.State.WalWriter.{Admission, Boot, Epoch, RemoteGate, Settlement, State}
 
   @type t :: State.t()
@@ -148,20 +149,14 @@ defmodule Flezha.State.WalWriter do
     do: :gen_server.send_request(server, {:append_next, header, body, opts}, label, reqids)
 
   @doc """
-  Drop the records at or below `seq`. `min_bytes: n` defers the file rewrite
-  while fewer than `n` bytes lie below the cut — the records stay on disk until
-  a later request finds enough of them, so a log cut at every turn pays its
-  fsync'd rewrite once per `n` bytes rather than once per turn. A keyed log's
-  dedup window releases the records either way.
+  Drop the records at or below `seq`; a keyed log's dedup window releases them.
   """
-  @spec truncate_up_to(GenServer.server(), non_neg_integer(), keyword()) :: :ok | {:error, term()}
-  def truncate_up_to(server, seq, opts \\ []),
-    do: call(server, {:truncate_up_to, seq, opts})
+  @spec truncate_up_to(GenServer.server(), non_neg_integer()) :: :ok | {:error, term()}
+  def truncate_up_to(server, seq), do: call(server, {:truncate_up_to, seq})
 
-  @doc "Fire-and-forget `truncate_up_to/3`, for a cut whose caller has no use for the answer."
-  @spec truncate_up_to_async(GenServer.server(), non_neg_integer(), keyword()) :: :ok
-  def truncate_up_to_async(server, seq, opts \\ []),
-    do: GenServer.cast(server, {:truncate_up_to, seq, opts})
+  @doc "Fire-and-forget `truncate_up_to/2`, for a cut whose caller has no use for the answer."
+  @spec truncate_up_to_async(GenServer.server(), non_neg_integer()) :: :ok
+  def truncate_up_to_async(server, seq), do: GenServer.cast(server, {:truncate_up_to, seq})
 
   @doc """
   Rewind the Cell to `seq` under `epoch`: keep the records at or below it,
@@ -336,7 +331,7 @@ defmodule Flezha.State.WalWriter do
   def handle_continue(:open, state) do
     case Boot.open(state) do
       :dropped -> {:stop, :normal, state}
-      state -> {:noreply, state}
+      state -> {:noreply, arm_idle(state)}
     end
   end
 
@@ -401,7 +396,8 @@ defmodule Flezha.State.WalWriter do
     end
   end
 
-  def handle_call(:fsync, _from, state), do: {:reply, :ok, do_fsync(state)}
+  def handle_call(:fsync, from, state),
+    do: {:noreply, state |> Admission.owe(from, :ok) |> do_fsync()}
 
   def handle_call({:await_durable, seq}, _from, state) when seq <= state.outbox_durable_seq,
     do: {:reply, {:ok, seq}, state}
@@ -417,23 +413,21 @@ defmodule Flezha.State.WalWriter do
   end
 
   # Drop the records at or below `seq` (compaction's prefix, a retention
-  # cut). The cut runs in this loop — under the effectively-once tier every
-  # output rides it — so it costs the tail, never the file. A cut with nothing
-  # below it (a retention tick on a writer compaction already cut), or with too
-  # little below it to be worth a rewrite yet, answers at once; a seq ahead of
-  # the writer is still recorded, since that snapshot is its new baseline. The
+  # cut): one entry in the log. A cut with nothing below it (a retention tick
+  # on a writer compaction already cut) answers at once; a seq ahead of the
+  # writer is still recorded, since that snapshot is its new baseline. The
   # dedup window releases the records in every case. What the dropped records
-  # consumed is folded first (`Epoch.cut_below/3`).
-  def handle_call({:truncate_up_to, seq, opts}, _from, state) do
-    case Epoch.cut_below(trim_header_index(state, seq), seq, Keyword.get(opts, :min_bytes, 0)) do
+  # consumed is folded first (`Epoch.cut_below/2`).
+  def handle_call({:truncate_up_to, seq}, _from, state) do
+    case Epoch.cut_below(trim_header_index(state, seq), seq) do
       {:ok, state} ->
         {:reply, :ok, state |> after_prefix_cut(seq) |> append_held()}
 
       {:none, state} ->
         {:reply, :ok, state |> Epoch.establish_baseline(seq) |> append_held()}
 
-      # Nothing cut, the handle untouched: the file went away under a queued cut, the
-      # lineage install failed, or a record was refused, which stops this writer serving.
+      # Nothing cut: the lineage install failed, the log refused the cut, or a
+      # record was refused, which stops this writer serving.
       {{:error, reason}, state} ->
         {:reply, {:error, reason}, note_refusal(state, reason)}
     end
@@ -493,20 +487,18 @@ defmodule Flezha.State.WalWriter do
   end
 
   # A refusal seen by a live writer stops it serving, the way a refused open
-  # does. Any other error — a missing file under a queued cut — leaves it alone.
+  # does. Any other error leaves it alone.
   defp note_refusal(state, {_reason, _last_seq, _offset} = refusal),
     do: %{state | refusal: refusal}
 
   defp note_refusal(state, _other), do: state
 
-  # The append's reply under its sync mode. Synchronous: fsync now. Batched: owed
-  # until the next sync — unless nothing is un-synced (a duplicate against a
-  # clean writer), in which case the record it names is durable already.
+  # The append's reply under its sync mode. Synchronous: sync now. Batched: owed
+  # until the next sync.
   defp answer(state, from, reply, opts) do
     case Keyword.get(opts, :sync, :sync) do
-      :sync -> {:noreply, do_fsync(%{state | sync_waiters: [{from, reply} | state.sync_waiters]})}
-      :batched when state.pending_since_us == nil -> {:reply, reply, state}
-      :batched -> {:noreply, %{state | sync_waiters: [{from, reply} | state.sync_waiters]}}
+      :sync -> {:noreply, state |> Admission.owe(from, reply) |> do_fsync()}
+      :batched -> {:noreply, Admission.owe(state, from, reply)}
     end
   end
 
@@ -539,12 +531,12 @@ defmodule Flezha.State.WalWriter do
 
   def handle_cast({:install_snapshot, runner_id, seq, frame}, state) do
     if Snapshot.install(state, runner_id, seq, frame),
-      do: handle_cast({:truncate_up_to, seq, []}, state),
+      do: handle_cast({:truncate_up_to, seq}, state),
       else: {:noreply, state}
   end
 
-  def handle_cast({:truncate_up_to, seq, opts}, state) do
-    {:reply, _reply, state} = handle_call({:truncate_up_to, seq, opts}, nil, state)
+  def handle_cast({:truncate_up_to, seq}, state) do
+    {:reply, _reply, state} = handle_call({:truncate_up_to, seq}, nil, state)
     {:noreply, state}
   end
 
@@ -637,21 +629,52 @@ defmodule Flezha.State.WalWriter do
   def handle_info(:remote_retry, state),
     do: {:noreply, state |> timer_fired(:remote_retry) |> RemoteGate.retry()}
 
+  # A writer that owes nothing and took no Change for `state_writer_idle_ms`
+  # stops; the next request starts one from the log and its files.
+  def handle_info(:idle, state) do
+    state = timer_fired(state, :idle)
+
+    if Admission.idle?(state), do: {:stop, :normal, state}, else: {:noreply, arm_idle(state)}
+  end
+
+  # The stripe answers the syncs this writer asked in the order it asked them.
+  def handle_info({:synced, answer}, state) do
+    case {answer, :queue.out(state.syncing)} do
+      {{:ok, _pos}, {{:value, batch}, rest}} ->
+        {:noreply, Admission.synced(%{state | syncing: rest}, batch)}
+
+      {{:error, reason}, _syncing} ->
+        {:noreply, Epoch.drop_unsynced(state, reason)}
+
+      {_answer, {:empty, _}} ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info(_msg, state), do: {:noreply, state}
 
   # A clean close syncs what it holds and answers the batched appends it owes;
   # a crash answers nobody, so a waiter fails instead of reading as durable.
   # Records synced here stay owed to their streams until a ship covers them.
   @impl true
-  def terminate(reason, %{file_handle: file} = state) when not is_nil(file) do
+  def terminate(reason, %{stripe: stripe} = state) when stripe != nil do
     Replica.unpublish({:cell, state.cell_id})
-    synced = :file.datasync(file)
-    _ = :file.close(file)
     _ = Admission.release_held(state)
-    _ = if synced == :ok, do: RemoteGate.close(state), else: RemoteGate.reset(state)
-    _ = Settlement.persist_dedup(state)
 
-    if synced == :ok and SafeCall.orderly?(reason), do: Admission.reply_synced(state)
+    synced? = match?({:ok, _pos}, CellLog.sync_wait(stripe))
+
+    # Renamed, so no batch settled here publishes again: the replica sender
+    # reads a closed Cell's records whole.
+    closing = %{state | published_as: make_ref()}
+
+    state =
+      if synced?,
+        do: Enum.reduce(:queue.to_list(state.syncing), closing, &Admission.synced(&2, &1)),
+        else: Admission.unsynced_credit(state)
+
+    _ = if synced?, do: RemoteGate.close(state), else: RemoteGate.reset(state)
+    _ = Settlement.persist_dedup(state)
+    if synced? and SafeCall.orderly?(reason), do: Admission.reply_synced(state)
 
     :ok
   end
@@ -662,34 +685,32 @@ defmodule Flezha.State.WalWriter do
     :ok
   end
 
-  # The synced length is published after the waiters are answered, so no
-  # acknowledgement waits on it.
+  # Ask the stripe to sync what this writer appended; its answer
+  # (`{:synced, answer}`) covers the batch taken here. With nothing appended
+  # since, the dedup file still advances, as at every sync.
+  defp do_fsync(%{pending_since_us: nil} = state), do: Settlement.persist_dedup(state)
+
   defp do_fsync(state) do
-    t0 = System.monotonic_time(:microsecond)
-    length = Metrics.get(state.metrics, :wal_size_bytes)
-
-    case :file.datasync(state.file_handle) do
-      :ok ->
-        state = state |> Epoch.disk_back() |> Admission.synced(t0)
-        Replica.publish({:cell, state.cell_id}, length, state.file_handle)
-        state
-
-      {:error, reason} ->
-        Epoch.drop_unsynced(state, reason)
+    case CellLog.sync(state.stripe, self(), :synced) do
+      :ok -> Admission.asked_sync(state)
+      {:error, reason} -> Epoch.drop_unsynced(state, reason)
     end
   end
 
+  defp arm_idle(state), do: arm_timer(state, :idle, Durations.get(:state_writer_idle_ms), :idle)
+
   # ---------- Header dedup ----------
 
-  # `header => seq` for every record in the file, built once per writer
-  # lifetime by the first keyed append. The file is the set a keyed log dedups
-  # against: a prefix cut trims it, a rewrite of the lineage drops it for a
-  # rebuild.
+  # `header => seq` for every record in the log, built once per writer
+  # lifetime by the first keyed append. The log is the set a keyed log dedups
+  # against: a prefix cut trims it, a rewind drops it for a rebuild.
   defp ensure_header_index(%{header_index: nil} = state) do
-    # The boot scan walked this file to its end before any append reached it,
-    # so a record that does not decode here is impossible, not a case.
+    # The boot read this Cell's tail before any append reached it, so a
+    # refused record here is impossible, not a case.
     {:ok, index} =
-      RecordFrame.index_by(state.file_handle, state.wal_path, fn {_seq, header, _} -> header end)
+      CellLog.fold(state.cell_id, %{}, fn {seq, header, _}, acc ->
+        {:cont, Map.put(acc, header, seq)}
+      end)
 
     %{state | header_index: index}
   end
@@ -706,23 +727,19 @@ defmodule Flezha.State.WalWriter do
   defp trim_header_index(state, seq),
     do: %{state | header_index: Map.reject(state.header_index, fn {_, s} -> s <= seq end)}
 
-  # The bookkeeping a prefix cut owes once the file is shorter: the rewrite
-  # fsynced the kept tail, so everything pending is durable.
+  # The bookkeeping a prefix cut owes.
   defp after_prefix_cut(state, seq) do
-    size = RecordFrame.file_size(state.wal_path)
+    size = CellLog.bytes(state.cell_id)
     Metrics.put(state.metrics, :wal_size_bytes, size)
 
     # Surviving tail records post-date the snapshot's baseline by at most the
     # compaction round-trip, so "now" is a safe age floor for the next trigger.
     oldest = if size > 0, do: State.now_ms()
 
-    state = RemoteGate.drained(state)
     state = Epoch.establish_baseline(state, seq)
 
-    state = %{state | pending_bytes: 0, pending_since_us: nil, oldest_unsnapshotted_at: oldest}
-
     # Rotation/compaction is one of the dedup file's advance points.
-    state |> Settlement.persist_dedup() |> Admission.reply_synced()
+    Settlement.persist_dedup(%{state | oldest_unsnapshotted_at: oldest, published_as: make_ref()})
   end
 
   # ---------- Append ----------
@@ -744,8 +761,8 @@ defmodule Flezha.State.WalWriter do
   defp write_record(state, seq, header, change_bytes, runner_id, now) do
     record = Frame.encode_record(seq, header, change_bytes)
 
-    case :file.write(state.file_handle, record) do
-      :ok ->
+    case CellLog.append(state.cell_id, record) do
+      {:ok, _pos} ->
         size = byte_size(record)
 
         Metrics.add(state.metrics, :persisted_changes_total, 1)
@@ -753,16 +770,15 @@ defmodule Flezha.State.WalWriter do
         Metrics.put(state.metrics, :wal_seq, seq)
         Metrics.add(state.metrics, :wal_size_bytes, size)
 
-        # The WAL append is the only per-record durable write; the dedup file
-        # is a rebuildable cache advanced at fsync-batch cadence (and repaired
-        # from the WAL scan on boot).
+        # The log append is the only per-record durable write; the dedup file
+        # is a rebuildable cache advanced at sync-batch cadence (and repaired
+        # from the log on boot).
         state = Settlement.maybe_queue_effect(state, seq, header, change_bytes)
         new_pending = state.pending_bytes + size
 
         new_state = %{
           note_header(state, header, seq)
           | last_persisted_seq: seq,
-            seq_index: SeqIndex.note(state.seq_index, seq, size),
             last_advance_at: now,
             owning_runner: runner_id || state.owning_runner,
             pending_bytes: new_pending,
@@ -777,7 +793,7 @@ defmodule Flezha.State.WalWriter do
         {:reply, :ok, Admission.close_gap(new_state)}
 
       {:error, reason} ->
-        {:reply, {:error, {:wal_writer_unavailable, reason}}, Epoch.drop_unsynced(state, reason)}
+        {:reply, {:error, {:wal_writer_unavailable, reason}}, Epoch.disk_refused(state, reason)}
     end
   end
 end

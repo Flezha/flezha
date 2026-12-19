@@ -47,7 +47,7 @@ defmodule Flezha.State.LineageTest do
   defp snapshot(cell_id, seq),
     do: {:ok, _} = Snapshot.write_snapshot(cell_id, seq, <<0::unit(8)-size(16)>>, <<seq>>)
 
-  defp records(cell_id), do: length(TestHelpers.record_offsets(Paths.wal_path(cell_id)))
+  defp records(cell_id), do: length(TestHelpers.cell_seqs(cell_id))
 
   defp boot(cell_id) do
     {:ok, pid} = Supervisor.find_or_start(cell_id)
@@ -79,7 +79,7 @@ defmodule Flezha.State.LineageTest do
     write_records(ctx.cell_id, [4])
 
     assert %{epoch: 7, folded_offset: 5, cut: nil} = stored(ctx.cell_id)
-    assert length(TestHelpers.record_offsets(Paths.wal_path(ctx.cell_id))) == 5
+    assert records(ctx.cell_id) == 5
   end
 
   test "a pending cut counts only while the dedup file is behind the lineage record", ctx do
@@ -181,7 +181,7 @@ defmodule Flezha.State.LineageTest do
     :ok = Lineage.put(cell_id, %{stored(cell_id) | epoch: 6, folded_offset: -1, cut: {:above, 3}})
 
     {pid, status} = boot(cell_id)
-    on_disk = fn -> {File.read!(Paths.wal_path(cell_id)), Paths.snapshot_paths(cell_id)} end
+    on_disk = fn -> {TestHelpers.records!(cell_id), Paths.snapshot_paths(cell_id)} end
     after_boot = {on_disk.(), Lineage.read(cell_id)}
 
     assert %{epoch: 6, last_persisted_seq: 3} = status

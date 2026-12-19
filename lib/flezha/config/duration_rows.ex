@@ -270,6 +270,11 @@ defmodule Flezha.Config.DurationRows do
     {:agent_fsync_interval_ms, :ms, 5, key: true, env_default: [test: 1]},
     {:agent_fsync_max_interval_ms, :ms, 1_000, []},
     {:agent_fsync_min_interval_ms, :ms, 1, []},
+    # How old a sealed segment of the shared Cell log is before its live records
+    # may be copied forward, which is also how often the reclaim runs.
+    {:state_log_reclaim_age_ms, :ms, 600_000, key: true},
+    # How long a Cell writer with nothing pending stays up without an append.
+    {:state_writer_idle_ms, :ms, 60_000, key: true},
     {:input_silence_timeout_ms, :ms, 0, key: true, env: "FLEZHA_INPUT_SILENCE_TIMEOUT_MS"},
     {:compact_after_age_ms, :ms, 300_000,
      key: true, env: "FLEZHA_COMPACT_AFTER_AGE_MS", env_default: [test: 0]},

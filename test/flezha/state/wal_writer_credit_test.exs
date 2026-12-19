@@ -91,15 +91,10 @@ defmodule Flezha.State.WalWriterCreditTest do
       refute_received {:credit_released, _, _, _}
     end
 
-    # The handle is closed inside the writer, so terminate's final datasync fails.
     test "a stop whose final datasync fails", %{pid: pid, cell_id: cell_id} do
       append!(pid, 0, "a", opts(70))
       assert sync(pid) == 0
-
-      :sys.replace_state(pid, fn state ->
-        :ok = :file.close(state.file_handle)
-        state
-      end)
+      stub(Flezha.State.CellLog, :sync_wait, fn _stripe -> {:error, :eio} end)
 
       {:ok, _} = Supervisor.delete_cell(cell_id)
 

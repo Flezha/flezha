@@ -810,11 +810,12 @@ defmodule FlezhaTest.System.StepsControlFlowE2ETest do
         snaps -> snaps |> List.last() |> elem(0) |> then(&MapSet.new(0..&1//1))
       end
 
-    [Paths.class_dir(relay_id), tasklet, "*.wal"]
-    |> Path.join()
-    |> Path.wildcard()
-    |> Enum.flat_map(fn path -> wal_seqs(File.read!(path), []) end)
-    |> MapSet.new()
+    for(
+      {_, ^tasklet, _} = cell <- Flezha.State.CellLog.cells(relay_id),
+      seq <- Flezha.State.TestHelpers.cell_seqs(cell),
+      into: MapSet.new(),
+      do: seq
+    )
     |> MapSet.union(folded)
     |> MapSet.size()
   end

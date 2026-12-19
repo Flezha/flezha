@@ -19,7 +19,7 @@ defmodule Flezha.State.DurabilityTier.Artifact do
   alias Flezha.State.Frame
   alias Flezha.State.Wire
   alias Flezha.State.DurabilityTier.Manifest
-  alias Flezha.State.{Lineage, Paths, RecordFrame, Ref}
+  alias Flezha.State.{Lineage, Paths, Ref}
 
   @type ref :: Manifest.ref()
 
@@ -205,25 +205,26 @@ defmodule Flezha.State.DurabilityTier.Artifact do
     end
   end
 
-  # `fold_path!/3` owns the open-fold-close and the torn-tail contract; a
-  # whole-file reference has no records at all. A refused record raises rather
-  # than shipping the prefix before it as the whole WAL.
+  # A whole-file reference has no records at all. A refused record raises
+  # rather than shipping the prefix before it as the whole WAL.
   defp fold_wal(ref, acc, fun) do
-    case Ref.wal_path(ref) do
+    with path when path != nil <- Ref.wal_path(ref),
+         {:ok, bytes} <- Ref.records(ref),
+         {:ok, acc} <-
+           Frame.fold_bytes(bytes, {:log, path}, acc, &fun.(Tuple.delete_at(&1, 3), &2)) do
+      acc
+    else
       nil -> acc
-      path -> RecordFrame.fold_path!(path, acc, fun)
+      {:error, refusal} -> raise Frame.refusal_message(inspect(ref), refusal)
     end
   end
 
   # ---------- hydration writes ----------
 
   @doc """
-  Write fetched WAL bytes as `ref`'s local WAL, and fetched snapshot bytes as
-  its snapshot files.
-
-  Written through `Paths.atomic_install/3` — the same `.transferring` →
-  fsync → rename the cross-controller pull uses, so a failure leaves the
-  destination cold rather than half-restored.
+  Write fetched WAL bytes as `ref`'s records (`Flezha.State.Ref.put_records/2`),
+  and fetched snapshot bytes as its snapshot files, each synced before it
+  answers, so a failure leaves the destination cold rather than half-restored.
   """
   @spec write_wal(ref(), binary()) :: :ok | {:error, term()}
   def write_wal(_ref, <<>>), do: :ok
@@ -231,7 +232,7 @@ defmodule Flezha.State.DurabilityTier.Artifact do
   def write_wal(ref, bytes) do
     case Ref.wal_path(ref) do
       nil -> {:error, :not_seq_addressed}
-      path -> atomic_write(path, bytes)
+      _path -> Ref.put_records(ref, bytes)
     end
   end
 

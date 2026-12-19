@@ -8,7 +8,6 @@ leaves. The owner streams the bytes its writers have synced in the background, a
 is pulled whole, and the copy is kept apart from the relays that controller runs until a takeover
 promotes it. A placement change moves the copy, and a replica that falls behind is reported,
 never waited for.
-
 ## Requirements
 ### Requirement: A persistent relay has one replica controller when replicas are on
 
@@ -32,10 +31,12 @@ than `0` or `1` SHALL refuse the boot, naming the variable.
 ### Requirement: The owner streams synced WAL bytes to the replica in the background
 
 On each fsync tick, the owner SHALL send each replica node the bytes its replicated writers
-synced since the last bytes sent, with their offsets, in one message per replica node. Only
-bytes covered by a completed `:file.datasync/1` SHALL be sent. No acknowledgement, credit or
+synced since the last bytes sent, with their offsets, in one message per replica node. A Cell's
+bytes SHALL be its records as `RecordFrame` bytes (`Flezha.State.Ref.records/1`), at their offset
+in those records; an input log's or effects log's SHALL be its file's. Only bytes covered by a
+completed sync SHALL be sent. No acknowledgement, credit or
 output SHALL wait for a replica, and a replica that is slow, absent or failing SHALL NOT delay the
-owner. The replica SHALL write the bytes at their offsets and sync them.
+owner. The replica SHALL write the bytes at their offsets in its copy's files and sync them.
 
 #### Scenario: A synced append reaches the replica
 
@@ -68,13 +69,21 @@ streaming from the pulled length. A pull that does not land whole SHALL leave th
 
 A controller SHALL keep the replica copy of a class in a sibling directory of the class directory
 (`<class>.replica`), apart from the state of the
-relays it runs. A controller SHALL NOT ship a replica copy to the durability backend, and SHALL
+relays it runs, with each Cell's records in a per-Cell `.wal` file there rather than in the
+shared logs. A controller SHALL NOT ship a replica copy to the durability backend, and SHALL
 NOT read a replica copy as the state of a relay it runs until adoption has promoted it.
+Promotion SHALL rename the directory and import its `.wal` files into the shared logs, synced,
+before the relay serves.
 
 #### Scenario: A replica is not shipped
 
 - **WHEN** a controller with a backend holds a replica of a relay it does not run
 - **THEN** no artifact of that replica SHALL be shipped by this controller
+
+#### Scenario: A promoted replica serves from the shared logs
+
+- **WHEN** a controller promotes its replica of a relay whose owner left
+- **THEN** every Cell's records SHALL be in this controller's shared logs, and no `.wal` file SHALL remain in the class directory
 
 ### Requirement: Placement changes move the replica
 

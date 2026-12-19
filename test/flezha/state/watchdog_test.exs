@@ -143,7 +143,7 @@ defmodule Flezha.State.WatchdogTest do
 
     # A writer whose files are not on disk is a live Cell all the same.
     {bare_id, _writer} = live_writer("bare_", header)
-    Enum.each(Paths.cell_files(bare_id), &File.rm/1)
+    Flezha.State.TestHelpers.wipe_cell(bare_id)
 
     {statuses, calls} = TestHelpers.file_calls(&Watchdog.cell_statuses/0)
 

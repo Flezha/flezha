@@ -436,15 +436,13 @@ defmodule FlezhaTest.Relay.OverwatchResumeCountTest do
 
   alias Flezha.Relay.ClassRegistry
   alias Flezha.Relay.Replay
-  alias Flezha.State.{Paths, TestHelpers}
+  alias Flezha.State.TestHelpers
 
-  # Drop a minimal WAL file on disk for a Cell so `all_cells/0` enumerates
-  # it and `has_persisted_state?/1` returns true (as after a real durable run).
+  # Give a Cell one record so `all_cells/0` enumerates it and
+  # `has_persisted_state?/1` returns true (as after a real durable run).
   defp seed_cell(relay_class, tasklet_id, cell_key) do
     cell_id = {relay_class, tasklet_id, cell_key}
-    path = Paths.wal_path(cell_id)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, TestHelpers.build_wal_record(1, <<>>))
+    TestHelpers.put_records(cell_id, TestHelpers.build_wal_record(1, <<>>))
     cell_id
   end
 

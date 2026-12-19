@@ -224,7 +224,7 @@ defmodule FlezhaTest.System.RelaySettingsE2ETest do
       assert expires_at - finished_at == 24 * 3600, "the declared window was not the one kept"
       assert Completion.exists?(id)
 
-      assert [_ | _] = Path.wildcard(Path.join([Paths.class_dir(id), "**", "*.wal"])),
+      assert [_ | _] = Flezha.State.CellLog.cells(id),
              "the kept run's Cell state is gone"
     end
   end

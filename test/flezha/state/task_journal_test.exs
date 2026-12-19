@@ -11,7 +11,7 @@ defmodule FlezhaTest.State.TaskJournalTest do
   alias Flezha.Relay.ClassRegistry
   alias Flezha.State.Wire
   alias Flezha.Service.Cli
-  alias Flezha.State.{Commands, Lineage, Paths, TaskJournal, TestHelpers, WalWriter}
+  alias Flezha.State.{CellLog, Commands, Lineage, Paths, TaskJournal, TestHelpers, WalWriter}
   alias Flezha.State.TaskJournal.{Codec, Records}
 
   defp instance_id(), do: "opj_inst_#{System.unique_integer([:positive])}"
@@ -57,7 +57,7 @@ defmodule FlezhaTest.State.TaskJournalTest do
     assert %{seq: 1, type: :task_committed, task_idx: 1} = second
     assert second.payload.handoff == [{3, "next"}]
 
-    assert File.exists?(Paths.journal_path(inst))
+    assert CellLog.any?(Paths.journal_id(inst))
   end
 
   test "restore_state folds committed indexes and every in-flight task's own handoff" do
@@ -83,26 +83,6 @@ defmodule FlezhaTest.State.TaskJournalTest do
            } = TaskJournal.restore_state(inst)
   end
 
-  test "torn tail is discarded; complete prior entries remain readable" do
-    inst = instance_id()
-    :ok = TaskJournal.append_task_committed(inst, 0, 0, [], [{1, "kept"}])
-
-    # Kill the live writer so the appended partial frame is observed by a
-    # fresh open (mirrors a crash mid-append).
-    close_journal_writer(inst)
-
-    path = Paths.journal_path(inst)
-    File.write!(path, <<7::64-big, 99::32-big, 1, 2, 3>>, [:append])
-
-    assert {:ok, [entry]} = TaskJournal.read(inst)
-    assert entry.payload.handoff == [{1, "kept"}]
-
-    # A re-opened writer truncates the torn tail and appends contiguously.
-    :ok = TaskJournal.append_task_committed(inst, 1, 0, [], [])
-    assert {:ok, entries} = TaskJournal.read(inst)
-    assert Enum.map(entries, & &1.seq) == [0, 1]
-  end
-
   test "oversized handoff is refused with a typed error" do
     on_exit(TestHelpers.override_env(:wal_high_watermark_bytes, 1024))
 
@@ -114,7 +94,7 @@ defmodule FlezhaTest.State.TaskJournalTest do
              TaskJournal.append_task_committed(inst, 0, 0, [], [{1, fat}])
 
     assert size > max
-    refute File.exists?(Paths.journal_path(inst))
+    refute CellLog.any?(Paths.journal_id(inst))
   end
 
   test "an entry shape this build cannot decode is skipped, not fatal" do
@@ -127,9 +107,13 @@ defmodule FlezhaTest.State.TaskJournalTest do
     # shape this build does not understand: both tolerated, neither fatal.
     unknown = Codec.encode_entry(77, 0, 0, "future")
     malformed = Codec.encode_entry(4, 0, 5, "not-a-deadline")
-    path = Paths.journal_path(inst)
-    File.write!(path, TestHelpers.build_wal_record(1, <<0::128>>, unknown), [:append])
-    File.write!(path, TestHelpers.build_wal_record(2, <<0::128>>, malformed), [:append])
+    journal = Paths.journal_id(inst)
+
+    :ok =
+      TestHelpers.append_records(journal, TestHelpers.build_wal_record(1, <<0::128>>, unknown))
+
+    :ok =
+      TestHelpers.append_records(journal, TestHelpers.build_wal_record(2, <<0::128>>, malformed))
 
     assert {:ok, [committed]} = TaskJournal.read(inst)
     assert committed.type == :task_committed
@@ -191,7 +175,7 @@ defmodule FlezhaTest.State.TaskJournalTest do
     close_journal_writer(inst)
 
     # Written the way a build without completions wrote them: no trailing segment.
-    path = Paths.journal_path(inst)
+    journal = Paths.journal_id(inst)
 
     old_task = Codec.encode_entry(1, 2, 1, [Codec.encode_cells([]), Codec.encode_handoff([])])
 
@@ -202,8 +186,11 @@ defmodule FlezhaTest.State.TaskJournalTest do
         Codec.encode_handoff([])
       ])
 
-    File.write!(path, TestHelpers.build_wal_record(3, <<0::128>>, old_task), [:append])
-    File.write!(path, TestHelpers.build_wal_record(4, <<0::128>>, old_iter), [:append])
+    :ok =
+      TestHelpers.append_records(journal, TestHelpers.build_wal_record(3, <<0::128>>, old_task))
+
+    :ok =
+      TestHelpers.append_records(journal, TestHelpers.build_wal_record(4, <<0::128>>, old_iter))
 
     assert {:ok, [task, iter, plain, old_p, old_i]} = TaskJournal.read(inst)
     assert task.payload.completion == "3"
@@ -380,10 +367,10 @@ defmodule FlezhaTest.State.TaskJournalTest do
   test "delete_cell removes the journal file" do
     inst = instance_id()
     :ok = TaskJournal.append_task_committed(inst, 0, 0, [], [])
-    assert File.exists?(Paths.journal_path(inst))
+    assert CellLog.any?(Paths.journal_id(inst))
 
     {:ok, %{status: :ok}} = Flezha.State.Supervisor.delete_cell(Paths.journal_id(inst))
-    refute File.exists?(Paths.journal_path(inst))
+    refute CellLog.any?(Paths.journal_id(inst))
     assert TaskJournal.restore_state(inst) == nil
   end
 
@@ -902,7 +889,7 @@ defmodule FlezhaTest.State.TaskJournalTest do
       :ok = TaskJournal.append_iter_committed(inst, 0, 4, [{1, "h"}])
 
       [body] =
-        Flezha.State.RecordLog.read(Paths.journal_path(inst), fn _seq, _header, body ->
+        Flezha.State.RecordLog.read(Paths.journal_id(inst), fn _seq, _header, body ->
           {:ok, body}
         end)
 

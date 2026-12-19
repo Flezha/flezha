@@ -19,7 +19,7 @@ defmodule FlezhaTest.Service.RelayManagerTeardownTest do
   alias Flezha.Service.RelayManager
   alias Flezha.Service.RelayManager.Teardown
   alias Flezha.Shutdown
-  alias Flezha.State.{InputLog, Paths, Supervisor, TaskJournal, TestHelpers, WalWriter}
+  alias Flezha.State.{CellLog, InputLog, Paths, Supervisor, TaskJournal, TestHelpers, WalWriter}
   alias FlezhaTest.Helper.Telemetry
 
   defp state_dir_step(), do: Enum.filter(Teardown.shutdown_steps(), &(&1.name == :state_dir))
@@ -61,10 +61,10 @@ defmodule FlezhaTest.Service.RelayManagerTeardownTest do
     stop(instance, true)
 
     assert closed?(instance)
-    assert File.exists?(Paths.journal_path(instance))
+    assert CellLog.any?(Paths.journal_id(instance))
     assert File.exists?(Paths.input_log_path(instance))
 
-    File.rename!(Paths.journal_path(instance), Paths.journal_path(instance) <> ".moved")
+    :ok = CellLog.rename(Paths.journal_id(instance), Paths.journal_id(instance <> ".moved"))
     assert :ok = TaskJournal.append_iter_committed(instance, 1, 1, [])
 
     assert {:ok, [%{iter: 1}]} = TaskJournal.read(instance)
@@ -118,7 +118,7 @@ defmodule FlezhaTest.Service.RelayManagerTeardownTest do
     # The writer stops inside its boot continue, which runs before any call.
     catch_exit(:sys.get_state(writer))
     assert_receive {:EXIT, ^writer, :normal}
-    File.rm_rf!(Paths.class_dir(instance))
+    Flezha.State.TestHelpers.lose_class(instance)
   end
 
   # fails when: a writer a late record started while the stop deleted its
@@ -177,7 +177,7 @@ defmodule FlezhaTest.Service.RelayManagerTeardownTest do
              2_000
            )
 
-    assert :erpc.call(peer_node, File, :exists?, [Paths.journal_path(instance)])
+    assert :erpc.call(peer_node, CellLog, :any?, [Paths.journal_id(instance)])
 
     NodeTestHelper.stop_peer_node(peer_pid, peer_node)
   end
@@ -224,7 +224,7 @@ defmodule FlezhaTest.Service.RelayManagerTeardownTest do
     refute_received {:flushed, _}
     refute_received {:dealloc, _}
     refute_received {:telemetry, _, _, _}
-    assert File.exists?(Paths.journal_path(instance))
+    assert CellLog.any?(Paths.journal_id(instance))
   end
 
   # fails when: a namespace stop takes its relays down with frames still queued

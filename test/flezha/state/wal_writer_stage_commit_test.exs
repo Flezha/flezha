@@ -54,6 +54,22 @@ defmodule Flezha.State.WalWriterStageCommitTest do
     assert Lineage.progress(cell_id).outbox_flushed_seq == 0
   end
 
+  # fails when: an idle stop drops a record whose output still waits for its
+  # stage marker.
+  test "a writer holding an output for its stage marker does not stop idle", %{
+    rc: rc,
+    cell_id: cell_id
+  } do
+    on_exit(TestHelpers.override_env(:state_writer_idle_ms, 20))
+    pid = stage_writer(rc, cell_id)
+    append_effect(pid, 0, [output("k", "held")], nil)
+    :ok = WalWriter.fsync(pid)
+    ref = Process.monitor(pid)
+
+    refute_receive {:DOWN, ^ref, :process, ^pid, _}, 200
+    assert status(pid) == %{pending: 0, held: 1, awaiting: 0}
+  end
+
   test "a held record below a committed range never committed and is dropped", %{
     rc: rc,
     cell_id: cell_id
@@ -92,23 +108,6 @@ defmodule Flezha.State.WalWriterStageCommitTest do
 
     reqids = WalWriter.await_durable_async(pid, 0, :gen_server.reqids_new(), :again)
     assert {{:reply, {:ok, 0}}, :again, _} = :gen_server.receive_response(reqids, 1_000, true)
-  end
-
-  test "a prefix cut's rewrite answers a wait on a record it made durable", %{
-    rc: rc,
-    cell_id: cell_id
-  } do
-    pid = stage_writer(rc, cell_id)
-
-    :ok = :sys.suspend(FsyncBatcher)
-    on_exit(fn -> if Process.whereis(FsyncBatcher), do: :sys.resume(FsyncBatcher) end)
-    stage_effect(pid, 0, [output("k", "v0")], nil)
-    stage_effect(pid, 1, [output("k", "v1")], nil)
-    reqids = WalWriter.await_durable_async(pid, 1, :gen_server.reqids_new(), :cut)
-    assert :timeout = :gen_server.wait_response(reqids, 100, false)
-
-    :ok = WalWriter.truncate_up_to(pid, 0)
-    assert {{:reply, {:ok, 1}}, :cut, _} = :gen_server.receive_response(reqids, 1_000, true)
   end
 
   test "a writer whose file refused a record refuses the wait", %{rc: rc, cell_id: cell_id} do

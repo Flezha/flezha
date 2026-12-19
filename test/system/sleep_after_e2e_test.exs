@@ -238,7 +238,7 @@ defmodule FlezhaTest.System.SleepAfterE2ETest do
       refute ClassRegistry.persistent?(id)
       refute ClassRegistry.sleeps?(id), "an opted-out steps does not sleep"
       assert Paths.cells_of(id) == []
-      refute File.exists?(Paths.journal_path(id))
+      refute Flezha.State.CellLog.any?(Paths.journal_id(id))
     end
   end
 

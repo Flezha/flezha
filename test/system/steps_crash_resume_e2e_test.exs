@@ -65,7 +65,7 @@ defmodule FlezhaTest.System.StepsCrashResumeE2ETest do
   alias Flezha.Service.Cli
   alias Flezha.Service.Steps
   alias Flezha.Service.Steps.Journal
-  alias Flezha.State.Paths
+  alias Flezha.State.{CellLog, Paths, TestHelpers}
   alias Flezha.State.Wire
   alias Flezha.State.Lineage
   alias Flezha.State.TaskJournal
@@ -152,8 +152,8 @@ defmodule FlezhaTest.System.StepsCrashResumeE2ETest do
           )
 
         for key <- ~w(a b c) do
-          path = Paths.wal_path({relay_id, "keyed_commit", key})
-          assert length(wal_seqs(File.read!(path), [])) == 1, "keyed Cell #{key} re-ran"
+          records = TestHelpers.records!({relay_id, "keyed_commit", key})
+          assert length(wal_seqs(records, [])) == 1, "keyed Cell #{key} re-ran"
         end
       end
 
@@ -261,13 +261,10 @@ defmodule FlezhaTest.System.StepsCrashResumeE2ETest do
                "before the teardown: #{inspect(markers)}"
 
       assert {:ok, []} = TaskJournal.read(relay_id)
-      refute File.exists?(Paths.journal_path(relay_id))
+      refute CellLog.any?(Paths.journal_id(relay_id))
 
       # The class's own state is what an opted-out class never writes.
-      assert [Paths.class_dir(relay_id), "**", "*.wal"]
-             |> Path.join()
-             |> Path.wildcard() == [],
-             "an opted-out class must write no WAL"
+      assert CellLog.cells(relay_id) == [], "an opted-out class must write no records"
     end
   end
 
@@ -744,14 +741,17 @@ defmodule FlezhaTest.System.StepsCrashResumeE2ETest do
     entry.payload
   end
 
-  # Every effect record in `tasklet`'s single Cell WAL, `{seq, record}`.
+  # Each of `tasklet`'s Cells' records.
+  defp cell_records(relay_id, tasklet),
+    do: for({_, ^tasklet, _} = cell <- CellLog.cells(relay_id), do: TestHelpers.records!(cell))
+
+  # Every effect record in `tasklet`'s single Cell, `{seq, record}`.
   defp effect_records(relay_id, tasklet) do
-    [Paths.class_dir(relay_id), tasklet, "*.wal"]
-    |> Path.join()
-    |> Path.wildcard()
-    |> Enum.flat_map(fn path ->
+    relay_id
+    |> cell_records(tasklet)
+    |> Enum.flat_map(fn bytes ->
       {:ok, records} =
-        Flezha.State.Frame.fold_bytes(File.read!(path), {:log, "effect_records"}, [], fn
+        Flezha.State.Frame.fold_bytes(bytes, {:log, "effect_records"}, [], fn
           {seq, header, body, _raw}, acc ->
             case Wire.decode_effect_record(header, body) do
               nil -> {:cont, acc}
@@ -769,10 +769,6 @@ defmodule FlezhaTest.System.StepsCrashResumeE2ETest do
   defp seq_of(md), do: md["flz.seq"] |> String.split(".") |> Enum.map(&String.to_integer/1)
 
   defp wal_record_count(relay_id, tasklet) do
-    [Paths.class_dir(relay_id), tasklet, "*.wal"]
-    |> Path.join()
-    |> Path.wildcard()
-    |> Enum.map(fn path -> length(wal_seqs(File.read!(path), [])) end)
-    |> Enum.sum()
+    relay_id |> cell_records(tasklet) |> Enum.map(&length(wal_seqs(&1, []))) |> Enum.sum()
   end
 end

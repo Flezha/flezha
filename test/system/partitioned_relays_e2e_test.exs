@@ -117,7 +117,7 @@ defmodule FlezhaTest.System.PartitionedRelaysE2ETest do
 
       assert NodeTestHelper.wait_until(
                fn ->
-                 File.exists?(Paths.wal_path({member, @pass_tasklet, key}))
+                 Flezha.State.CellLog.any?({member, @pass_tasklet, key})
                end,
                20_000
              ),
@@ -126,7 +126,7 @@ defmodule FlezhaTest.System.PartitionedRelaysE2ETest do
 
     # No member holds another member's Cell — the whole point of the split.
     for key <- @keys, member <- Enum.map(members, & &1.id), member != owner(group, 3, key) do
-      refute File.exists?(Paths.wal_path({member, @pass_tasklet, key})),
+      refute Flezha.State.CellLog.any?({member, @pass_tasklet, key}),
              "#{member} must not hold #{key}, which it does not own"
     end
 
@@ -185,7 +185,7 @@ defmodule FlezhaTest.System.PartitionedRelaysE2ETest do
 
       assert NodeTestHelper.wait_until(
                fn ->
-                 File.exists?(Paths.wal_path({new_owner, @pass_tasklet, key}))
+                 Flezha.State.CellLog.any?({new_owner, @pass_tasklet, key})
                end,
                20_000
              ),
@@ -274,7 +274,7 @@ defmodule FlezhaTest.System.PartitionedRelaysE2ETest do
 
       assert NodeTestHelper.wait_until(
                fn ->
-                 File.exists?(Paths.wal_path({target, @dynamic_tasklet, key}))
+                 Flezha.State.CellLog.any?({target, @dynamic_tasklet, key})
                end,
                20_000
              ),
@@ -286,7 +286,7 @@ defmodule FlezhaTest.System.PartitionedRelaysE2ETest do
       member = Partition.member_id(downstream, index)
 
       if member != owner(downstream, 2, key) do
-        refute File.exists?(Paths.wal_path({member, @dynamic_tasklet, key})),
+        refute Flezha.State.CellLog.any?({member, @dynamic_tasklet, key}),
                "#{member} received #{key}, which belongs to another partition"
       end
     end
@@ -308,7 +308,7 @@ defmodule FlezhaTest.System.PartitionedRelaysE2ETest do
 
     assert NodeTestHelper.wait_until(
              fn ->
-               File.exists?(Paths.wal_path({new_target, @dynamic_tasklet, moved_key}))
+               Flezha.State.CellLog.any?({new_target, @dynamic_tasklet, moved_key})
              end,
              20_000
            ),
@@ -380,7 +380,7 @@ defmodule FlezhaTest.System.PartitionedRelaysE2ETest do
     await_iterations(p1, [0, 1, 2])
 
     for key <- @keys, member <- [p0, p1] do
-      assert File.exists?(Paths.wal_path({member, @loop_tasklet, key})) ==
+      assert Flezha.State.CellLog.any?({member, @loop_tasklet, key}) ==
                (member == owner(group, 2, key)),
              "#{key}'s Cell must exist under its owner and nowhere else"
     end

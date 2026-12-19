@@ -190,7 +190,7 @@ defmodule FlezhaTest.Helper.TierE2EHarness do
       :error -> :ok
     end
 
-    File.rm_rf!(Paths.class_dir(relay_id))
+    Flezha.State.TestHelpers.lose_class(relay_id)
     ClassRegistry.delete(relay_id)
     :ok
   catch

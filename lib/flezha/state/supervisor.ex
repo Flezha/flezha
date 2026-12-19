@@ -12,6 +12,7 @@ defmodule Flezha.State.Supervisor do
 
   alias Flezha.Relay.ClassRegistry
   alias Flezha.Process.Cspec
+  alias Flezha.State.CellLog
   alias Flezha.State.FsyncBatcher
   alias Flezha.State.InputLog
   alias Flezha.State.Metrics
@@ -169,6 +170,8 @@ defmodule Flezha.State.Supervisor do
   """
   def application_children() do
     [
+      {CellLog, state_root: &Paths.state_root/0},
+      CellLog.Files,
       WriterRegistry.child_spec_for_application(),
       __MODULE__
       | replica_children()

@@ -23,6 +23,7 @@ decided.
 ```text
 <state_root>/                        # :flezha, :state_root, else storage/app/state
   .layout                            # namespaced-layout marker
+  _log/{stripe}/{lsn:020}.seg        # every Cell's records and every task journal
   {namespace}/                       # `_system` holds pre-namespace state
     {relay_class}/
       run  effectively_once  ack_checkpoint  compact_after_bytes ...   # class sidecars
@@ -30,14 +31,11 @@ decided.
       completion.record              # a finished relay kept by `keep_finished`
       .deleting                      # a delete a write in flight held back
       {tasklet_id}/
-        {cell_key}.wal
         {cell_key}.snap.{seq}
         {cell_key}.outbox.dedup
         {cell_key}.lineage           # the epoch and folded offset's home
         {cell_key}.comp_intent       # saga compensation markers; presence is
         {cell_key}.comp_done         # the signal (empty files)
-    {instance_id}/{instance_id}/     # one steps instance, whose class dir is its id
-      task.journal                   # step progress
 ```
 
 The triple `(relay_class, tasklet_id, cell_key)` identifies a Cell's state and is all
@@ -53,17 +51,51 @@ never part of the layout: a restarted runner's state ships to it on attach via `
 
 `cell_key` is URL-safe base64 with a leading `_` when it contains characters outside
 `[A-Za-z0-9_.-]` (`Paths.encode_cell_key/1` / `decode_cell_key/1`). A steps instance's
-`task.journal` rides the same `WalWriter` + `FsyncBatcher` substrate under one reserved key
-(`_task_journal`; `Paths.journal_id/1`), writes no dedup side-file, and is skipped by
-`Paths.scan_dir/1` along with `.tmp`, `.rewriting` and unknown suffixes, so nothing surfaces as
-a phantom Cell. A steps relay's input lives in the class-level `input.log`, the same file a flow relay
+task journal rides the same `WalWriter` + `FsyncBatcher` substrate under one reserved key
+(`_task_journal`; `Paths.journal_id/1`), writes no dedup side-file, and is never listed as a
+Cell. A steps relay's input lives in the class-level `input.log`, the same file a flow relay
 on the effectively-once tier writes.
+
+A per-Cell `{cell_key}.wal` (and `task.journal`) is what an older build wrote. The boot,
+before any writer starts, imports every one it finds (`Flezha.State.CellLog.Files`), synced,
+before removing it; one holding a record that fails its crc
+with records behind it stays, and refuses its Cell's writer. A copy set aside whole (a replica's
+`.replica`, an adoption's `.superseded`) keeps its records in per-Cell `.wal` files until it goes
+live, when they are imported (`CellLog.Files.export_class/1`, `import_wals/1`).
+
+## The shared record log
+
+`Flezha.State.CellLog` opens the log of the current state root, and `flz_nif`'s `cell_log`
+module runs it: `:state_log_stripes` stripes (unset: the online schedulers, at most 16), each an
+append-only run of segment files preallocated to `:state_log_segment_bytes` and written by one
+I/O thread. A Cell appends to stripe `crc32(key) % stripes`.
+
+- **Entries** — `[len u32][kind u8][cell_no u32][body][crc32]`. A `declare` names the key a
+  `cell_no` stands for in that segment; a `record` carries one WAL record frame verbatim; `cut`,
+  `rewind`, `drop` and `rename` are control entries, so a compaction, a correction's rewind, a
+  delete or a move is one small append and never a file rewrite.
+- **Sync** — a writer appends, then asks its stripe for a sync (`CellLog.sync/3`) and is answered
+  `{:synced, {:ok, pos}}` once everything appended before the ask is durable. Every ask that
+  arrives while the stripe is writing is served by its next single `fdatasync`, so many writers
+  share one sync per stripe. A write or sync error stops the stripe until the next open; a full
+  disk refuses the append that needs a new segment, and the writer keeps its records synced so far.
+- **Index** — where each Cell's live records lie, kept in the log itself. A sealed segment ends
+  in a footer listing its keys, record runs and controls; the open reads the footers and scans the
+  segments a crash left unsealed, then seals them. A scan ends at a zero length or a trailing bad
+  crc (a torn tail); a bad crc with a valid entry behind it is refused, and so is the Cell's every
+  read, with the bytes kept.
+- **Reclaim** — every `:state_log_reclaim_age_ms` a segment with no live record is deleted, and an
+  older one less than a quarter live has its records copied forward first. A record that fails
+  its crc is never copied, so the segment holding it stays.
+
+A writer with nothing owed stops after `:state_writer_idle_ms`; the next record starts it again
+at the log's tail.
 
 ## Module map
 
 | Module | Role |
 |---|---|
-| `Flezha.State.RecordFrame` | The on-disk record frame every durable log shares, walked on a device: `decode_record/2`, `fold_records/3`, `fold_path/3`, `scan_for_last_valid_seq/1`, the `cut_below/5` / `cut_above/4` byte-range rewrites, and `cut_in_place/3`, the truncation at a computed bound a log whose disk refused a write or a sync cuts its unsynced tail with. The frame itself, `encode_record/3` and the byte decoder are `Flezha.State.Frame`. Names only `SeqIndex`; holds no handle and no process. |
+| `Flezha.State.RecordFrame` | The on-disk record frame every durable log shares, walked on a device: `decode_record/2`, `fold_records/4`, `scan_for_last_valid_seq/1`, the `cut_below/5` byte-range rewrite, and `cut_in_place/3`, the truncation at a computed bound a log whose disk refused a write or a sync cuts its unsynced tail with. The frame itself, `encode_record/3` and the byte decoder are `Flezha.State.Frame`. Names only `SeqIndex`; holds no handle and no process. |
 | `Flezha.State.Paths` | Path resolution, namespace claims, enumeration; no GenServer, I/O limited to `File.ls/1` and `atomic_install/2`. |
 | `Flezha.State.Wire` | The codec for the `cell_state_change` / `cell_effect_record` / `cell_state_snapshot` / `delete_cell_state` / `park_payload` / compensation payload-ids and the postcard `EffectRecordBody`. The `flz.cell` / `flz.seq` / `flz.key` output stamps are `Flezha.State.Outbox`'s. |
 | `Flezha.State.Metrics` | Per-Cell `:counters` (`persisted_changes_total`, `wal_size_bytes`, `snapshot_seq`, `wal_shed_total`, `stale_writer_refused_total`, `fsync_total`, ...) in an ETS table. |
@@ -115,7 +147,7 @@ own, nothing is replaced while another relay bound on the node owns the class, a
 that cannot be asked is logged and the local copy bound unchecked. The
 transfer is destination-driven — the source only answers reads
 (`Paths.durable_refs/1`, `manifest/1`, `read_chunk/3` over `:erpc`) — so a source dying mid-transfer fails
-the pull instead of stranding a partial file. Each file lands through `Paths.atomic_install/2`
+the pull instead of stranding a partial file. Each file lands through `Paths.atomic_install/3`
 (a `.transferring` sibling, fsynced, renamed; any failure discards it and leaves that Cell
 cold). A requested name is resolved against the reference's own file set — `Paths.cell_files/1`
 for a Cell, the one `Paths.input_log_path/1` for the log — never joined onto the state
@@ -148,6 +180,9 @@ its Relays' state with it unless the remote durability tier is enabled.
 [crc32:  u32 BE]      :erlang.crc32(header <> change_bytes)
 ```
 
+A Cell's records are these frames, carried verbatim inside the shared log's entries; the log's
+own crash rules are in [the shared record log](#the-shared-record-log). The rules below hold for
+the files that still hold frames: an input log, a copy set aside, and an older build's `.wal`.
 `RecordFrame.scan_for_last_valid_seq/2` forward-scans the file at open (there is no length at the
 record tail, so a backward scan is impossible). It truncates only where it can prove that no
 complete record can begin after the failure point — a read that ran off the end of the file, a
@@ -334,10 +369,10 @@ for exactly this reason — the reply is where that fact lives. Telemetry:
 
 `StreamChannel` resolves a writer with `Supervisor.find_or_start/1` on every `cell_state_change`
 frame. `WalWriter.init/1` only builds the struct and returns `{:continue, :open}`; the process is
-already registered, so `find_or_start` returns in microseconds, and all disk work (`mkdir`,
-`:file.open`, the tail scan, seek-to-EOF) runs in `handle_continue(:open, _)` — processed before
-any queued message, so appends arriving during the scan wait in the writer's mailbox, never the
-channel's.
+already registered, so `find_or_start` returns in microseconds, and all disk work (`mkdir`, a
+leftover `.wal`'s import, the tail read from the log's index) runs in `handle_continue(:open, _)`
+— processed before any queued message, so appends arriving during it wait in the writer's
+mailbox, never the channel's.
 
 A writer casts `FsyncBatcher.mark_dirty/1` once per fsync window (the first append after a drain);
 each tick casts `:fsync` to every dirty writer, so writers sync concurrently and one writer behind
@@ -408,8 +443,8 @@ resets the strike.
 - **Cells** — per `Paths.all_cells/0`, `PersistenceResolver.retention_hours/1` (default
   6). `0`: keep only the latest snapshot and truncate the WAL to its seq. Otherwise the oldest
   snapshot with mtime `≤ now - retention_hours * 3600` is kept, older ones reaped, and the WAL
-  keeps `seq > kept_seq`. The rewrite is `cell.wal.rewriting → rename`, so a mid-rewrite crash
-  leaves the original intact; a writer with nothing below the cut answers at once.
+  keeps `seq > kept_seq`, by one `cut` entry in the shared log; a writer with nothing below the
+  cut answers at once.
 - **Finished relays** — a class kept by `keep_finished` whose `completion.record` is past
   `PersistenceResolver.kept_until/2` (its declared hours, else 72 h) loses its retained state
   and record, and a class directory whose delete a write in flight held back (a `.deleting`
@@ -592,10 +627,11 @@ recreate. `flz state delete` calls the same function and prints a confirmation.
 
 | Crash window | Recovery at next boot |
 |---|---|
-| WAL append, before fsync | The last record may be lost; `scan_for_last_valid_seq/2` truncates the partial tail. The SDK re-ships records with `seq <= last_persisted_seq`, which the writer drops as duplicates. |
+| Log append, before its stripe's sync | The last entries may be lost; the open's scan ends the segment at the torn tail and seals it. The SDK re-ships records with `seq <= last_persisted_seq`, which the writer drops as duplicates. |
 | Snapshot `.tmp` write | Ignored by `Paths.scan_dir/1`; overwritten on the next compaction. |
 | Snapshot renamed, WAL not yet truncated | Snapshot durable, WAL still holds covered records; restore applies the snapshot then folds them — idempotent. |
-| `.rewriting` from retention or truncation | Filtered by `scan_dir/1`; the original WAL is intact and the rewrite re-runs on the next sweep. |
+| Reclaim, between a record's copy and its segment's delete | The copy supersedes the original at the next open, so the record is read once. |
+| Upgrade import, between the sync and the `.wal`'s removal | The next boot, or the Cell's writer, imports the file again in place of the Cell's records, so they are kept once. |
 
 ## Self-healing sensors: `Watchdog` + `Recovery`
 
@@ -719,7 +755,11 @@ writes. The boot refuses a key no row reads and a value its row's type refuses
 | `:outbox_inflight_max` | `1_000` | Effect records inside the plugin chain unconfirmed, per Cell of either kind, before the flush waits. |
 | `:outbox_resettle_ms` | `60_000` | Re-dispatch an entry whose chain run never reported back, or whose relay call or answer its delivery still holds. |
 | `:sdk_commit_ack_ms` | `30_000` (`FLEZHA_STEPS_ACK_TIMEOUT_MS`) | The commit worker's deadline for the effect records a steps relay barrier names to become durable; past it the barrier fails with `record_not_durable`. The runner's barrier re-send reads the same variable. |
-| `:record_log_cut_after_bytes` | `64 * 1024` | Released bytes before the journal or an input log rewrites to cut its prefix. |
+| `:record_log_cut_after_bytes` | `64 * 1024` | Bytes a journal holds before it is cut, and released bytes before an input log rewrites to cut its prefix. |
+| `:state_log_stripes` | unset (`FLEZHA_STATE_LOG_STRIPES`) | Shared-log stripes; unset is the online schedulers, at most 16. |
+| `:state_log_segment_bytes` | `64 * 1024 * 1024` | Size each log segment is preallocated to. |
+| `:state_log_reclaim_age_ms` | `600_000` | Reclaim tick, and the age past which a mostly dead segment is copied forward. |
+| `:state_writer_idle_ms` | `60_000` | A writer with nothing owed stops after this long without a record. |
 | `:default_compact_after_bytes` | `8 * 1024 * 1024` (`FLEZHA_COMPACT_AFTER_BYTES`) | Size trigger for a class that declares none. |
 | `:compact_after_age_ms` | `300_000` (`FLEZHA_COMPACT_AFTER_AGE_MS`; `0` in `:test`) | Age trigger; `0` disables; raised to a declared correction window. |
 | `:compaction_timeout_ms` | `30_000` | `CompactCell` → snapshot bound; `0` disables. |
@@ -737,8 +777,8 @@ writes. The boot refuses a key no row reads and a value its row's type refuses
 `test/scripts/state_persistence.sh` is the executable check for the data-plane
 half of this capability: it brings up the dev compose stack, starts a
 relay on the `store_input` factory, attaches the websocket and Kafka
-plugins, lets the testnet drive inputs, then asserts the namespaced WAL layout
-(`<state_root>/<namespace>/<relay_class>/<tasklet_id>/<key>.wal`) and
+plugins, lets the testnet drive inputs, then asserts the shared log layout
+(segments under `<state_root>/_log/<stripe>/`, no per-Cell `.wal`) and
 that `flz state list <relay_class>` reports the live cell. It wipes
 `storage/app/state/` and its compose volumes on every run, so a green result is
 evidence about the contract and not about leftovers.
@@ -753,7 +793,7 @@ time. Run it by hand after touching
 `lib/flezha/state/`, the plugin-attach CLI, or the script itself — a long
 green gap in this file's history means nobody ran it, not that it passes.
 
-Note that `flz state at` takes the DECODED cell key: `_.wal` on disk is
+Note that `flz state at` takes the DECODED cell key: `_` is
 `Paths.encode_cell_key/1`'s rendering of the empty key, not a path
 fragment.
 

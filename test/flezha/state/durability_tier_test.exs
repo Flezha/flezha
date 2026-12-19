@@ -195,13 +195,13 @@ defmodule Flezha.State.DurabilityTierTest do
     end
 
     test "the shipped manifest reproduces the local WAL byte for byte", ctx do
-      before = File.read!(Paths.wal_path(ctx.cell_id))
+      before = TestHelpers.records!(ctx.cell_id)
       assert :ok = Shipper.ship_now({:cell, ctx.cell_id})
 
       TestHelpers.wipe_cell(ctx.cell_id)
       assert :ok = DurabilityTier.hydrate_relay(ctx.class)
 
-      assert File.read!(Paths.wal_path(ctx.cell_id)) == before
+      assert Flezha.State.TestHelpers.records!(ctx.cell_id) == before
     end
 
     test "a second ship uploads only the records above the shipped cut", ctx do
@@ -228,10 +228,10 @@ defmodule Flezha.State.DurabilityTierTest do
     test "hydration never overwrites local state", ctx do
       assert :ok = Shipper.ship_now({:cell, ctx.cell_id})
 
-      File.write!(Paths.wal_path(ctx.cell_id), local_only_record())
+      TestHelpers.put_records(ctx.cell_id, local_only_record())
       assert :ok = DurabilityTier.hydrate_relay(ctx.class)
 
-      assert File.read!(Paths.wal_path(ctx.cell_id)) == local_only_record()
+      assert Flezha.State.TestHelpers.records!(ctx.cell_id) == local_only_record()
     end
 
     test "the class-level input log ships and hydrates with its Cells", ctx do
@@ -330,8 +330,8 @@ defmodule Flezha.State.DurabilityTierTest do
 
       assert :ok = DurabilityTier.hydrate_cells(ctx.class, "task", ["k1"])
 
-      assert File.exists?(Paths.wal_path(ctx.cell_id))
-      refute File.exists?(Paths.wal_path(other))
+      assert Flezha.State.CellLog.any?(ctx.cell_id)
+      refute Flezha.State.CellLog.any?(other)
     end
 
     test "a read of a finished relay brings its Cells back only while it is kept", ctx do
@@ -340,12 +340,12 @@ defmodule Flezha.State.DurabilityTierTest do
       path = "#{ctx.class}/task/k1"
 
       assert {:error, {:no_persisted_state, ^path}} = Flezha.Service.Steps.persisted_cell(path)
-      refute File.exists?(Paths.wal_path(ctx.cell_id))
+      refute Flezha.State.CellLog.any?(ctx.cell_id)
 
       :ok = Completion.write(ctx.class, %{namespace: "ns", status: "ok", finished_at: 0})
       assert {:ok, %{cell_id: cell_id}} = Flezha.Service.Steps.persisted_cell(path)
       assert cell_id == ctx.cell_id
-      assert File.exists?(Paths.wal_path(ctx.cell_id))
+      assert Flezha.State.CellLog.any?(ctx.cell_id)
     end
   end
 
@@ -653,7 +653,9 @@ defmodule Flezha.State.DurabilityTierTest do
       ref = {:cell, ctx.cell_id}
       other = {ctx.class, "task", "k2"}
       TestHelpers.write_wal(other, 0..3)
+      # A leftover WAL the log refused to import: the Cell's records are read from it.
       path = Paths.wal_path(ctx.cell_id)
+      File.write!(path, TestHelpers.wal_records(0..3))
       :ok = TestHelpers.corrupt_record_body(path, Enum.at(TestHelpers.record_offsets(path), 1))
       shipper = Process.whereis(Shipper)
 

@@ -17,7 +17,7 @@ defmodule Flezha.State.TimeTravel do
   """
 
   alias Flezha.State.Wire
-  alias Flezha.State.{Paths, RecordFrame, Restore}
+  alias Flezha.State.{CellLog, Paths, Restore}
 
   @type target :: {:seq, non_neg_integer()} | {:timestamp, integer()}
 
@@ -54,17 +54,17 @@ defmodule Flezha.State.TimeTravel do
   # a wall clock is when it ran and under an event-time clock is the event's own
   # time; either reading is the one a query for "the state as of T" wants.
   #
-  # Falls back to the newest snapshot seq only when nothing is datable — a WAL of
+  # Falls back to the newest snapshot seq only when nothing is datable — a log of
   # pre-tier plain change records, which carry no time at all.
   defp resolve_target_seq(cell_id, {:timestamp, ts}) when is_integer(ts) do
-    case scan_seq_at_or_before_path(Paths.wal_path(cell_id), ts) do
+    case scan_seq_at_or_before(cell_id, ts) do
       nil -> 0
       seq -> seq
     end
   end
 
-  defp scan_seq_at_or_before_path(path, ts) do
-    RecordFrame.fold_path!(path, nil, fn {seq, header, body}, found ->
+  defp scan_seq_at_or_before(cell_id, ts) do
+    CellLog.fold!(cell_id, nil, fn {seq, header, body}, found ->
       case Wire.decode_effect_record(header, body) do
         %{event_time: event_time} when event_time <= ts -> {:cont, seq}
         _ -> {:cont, found}
@@ -73,7 +73,7 @@ defmodule Flezha.State.TimeTravel do
   end
 
   defp earliest_available_seq([], cell_id) do
-    if File.exists?(Paths.wal_path(cell_id)), do: 0, else: :no_data
+    if CellLog.any?(cell_id), do: 0, else: :no_data
   end
 
   defp earliest_available_seq([{seq, _} | _], _), do: seq

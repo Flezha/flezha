@@ -1,4 +1,5 @@
 mod atoms;
+mod cell_log;
 mod driver;
 mod driver_msg;
 mod driver_stats;

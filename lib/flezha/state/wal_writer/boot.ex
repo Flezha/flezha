@@ -1,11 +1,11 @@
 defmodule Flezha.State.WalWriter.Boot do
   @moduledoc """
-  How a writer comes up: build the struct, then open the file it names.
+  How a writer comes up: build the struct, then read where its Cell stands in
+  the shared log (`Flezha.State.CellLog`).
 
   The two halves are separate because the first must not touch disk.
   `new/1` returns instantly so the process is Registry-registered before any
-  I/O, and `open/1` does the mkdir, the open, the torn-tail scan and the
-  restart re-drive — every durable effect record above the flush cursor
+  I/O, and `open/1` reads the Cell's tail and runs the restart re-drive: every durable effect record above the flush cursor
   re-entering the outbox with identical identity, so a stale cursor widens the
   re-drive and never skips it. A durable steps relay Cell's writer holds each
   re-driven entry until its instance's journal names it, and drops the ones
@@ -15,12 +15,11 @@ defmodule Flezha.State.WalWriter.Boot do
   alias Flezha.Relay.ClassRegistry
 
   alias Flezha.State.{
+    CellLog,
     InputLog,
     Lineage,
     Metrics,
     Paths,
-    RecordFrame,
-    SeqIndex,
     Snapshot,
     TaskJournal,
     WriterRegistry
@@ -40,8 +39,10 @@ defmodule Flezha.State.WalWriter.Boot do
     # mailbox — never the channel's. `-1` is the "no records yet" seq sentinel.
     %State{
       cell_id: cell_id,
-      file_handle: nil,
-      wal_path: Paths.wal_path(cell_id),
+      stripe: nil,
+      syncing: :queue.new(),
+      synced_seq: -1,
+      published_as: make_ref(),
       last_persisted_seq: -1,
       last_advance_at: now,
       last_change_seen_at: now,
@@ -70,7 +71,6 @@ defmodule Flezha.State.WalWriter.Boot do
       outbox_awaiting: %{},
       outbox_inflight: :queue.new(),
       outbox_last_seq: -1,
-      seq_index: SeqIndex.new(),
       sync_waiters: [],
       durable_waiters: [],
       header_index: nil,
@@ -79,42 +79,32 @@ defmodule Flezha.State.WalWriter.Boot do
   end
 
   @doc """
-  Open the WAL, repair a torn tail, and re-drive every durable effect record
-  above the flush cursor. Deferred out of `new/1` so the process is
-  Registry-registered before it touches disk: a
+  Read the Cell's tail from the log and re-drive
+  every durable effect record above the flush cursor. Deferred out of `new/1`
+  so the process is Registry-registered before it touches disk: a
   `Flezha.State.Supervisor.find_or_start/1` from a StreamChannel never blocks,
   and appends queue in this writer's mailbox rather than the channel's.
   `:dropped` when the Cell's state is deleted while the writer starts.
   """
-  def open(state) do
-    :ok = WriterRegistry.await_files(state.cell_id)
-    unit = commit_unit(state.cell_id)
-    state = %{state | commit_unit: unit, remote: RemoteGate.new(state.cell_id, unit)}
+  def open(%{cell_id: cell_id} = state) do
+    :ok = WriterRegistry.await_files(cell_id)
+    unit = commit_unit(cell_id)
+    state = %{state | commit_unit: unit, remote: RemoteGate.new(cell_id, unit)}
 
-    # The directory gone again is that delete: never a writer that recreates it.
-    # A delete running under `mkdir_p` makes it answer `:enotdir` (a level it
-    # found existing was gone when it looked again) or `:enoent`.
-    with :ok <- File.mkdir_p(Path.dirname(state.wal_path)),
-         {:ok, file} <- :file.open(state.wal_path, [:raw, :read, :write, :binary]) do
-      case RecordFrame.scan_for_last_valid_seq(file, state.wal_path) do
-        {:ok, last_seq} ->
-          opened(%{state | file_handle: file}, file, max(last_seq, snapshot_seq(state.cell_id)))
-
-        {:error, refusal} ->
-          refused(%{state | file_handle: file}, refusal)
-      end
+    # The Cell's directory holds its snapshots and side files, and marks the
+    # class held. A delete running under `mkdir_p` makes it answer `:enotdir`
+    # (a level it found existing was gone when it looked again) or `:enoent`.
+    with :ok <- File.mkdir_p(Paths.state_dir(cell_id)),
+         :ok <- CellLog.Files.import_wals([{cell_id, Paths.wal_path(cell_id)}]),
+         {:ok, tail} <- CellLog.tail(cell_id) do
+      {_low, last_seq, bytes, _end} = tail || {nil, -1, 0, nil}
+      state = %{state | stripe: CellLog.stripe_of(cell_id)}
+      opened(state, max(last_seq, snapshot_seq(cell_id)), bytes)
     else
       {:error, reason} when reason in [:enoent, :enotdir] -> :dropped
+      # Refused: no seq or offset read from a walk that stopped early is reported.
+      {:error, {_reason, _seq, _offset} = refusal} -> %{state | refusal: refusal}
     end
-  end
-
-  # The scan refused: the file holds a record that failed its crc with complete
-  # records behind it. Nothing here reports a number derived from a walk that
-  # stopped early — not the seq metric, and not the consumed offset the outbox
-  # re-drive would report, which only ever moves forward.
-  defp refused(state, refusal) do
-    Metrics.put(state.metrics, :wal_size_bytes, RecordFrame.file_size(state.wal_path))
-    %{state | refusal: refusal}
   end
 
   # A compaction can leave the WAL empty with every Change folded into the
@@ -127,14 +117,9 @@ defmodule Flezha.State.WalWriter.Boot do
     end
   end
 
-  defp opened(state, file, last_seq) do
-    size = RecordFrame.file_size(state.wal_path)
-
+  defp opened(state, last_seq, size) do
     Metrics.put(state.metrics, :wal_seq, last_seq)
     Metrics.put(state.metrics, :wal_size_bytes, size)
-
-    # Reposition for appends.
-    {:ok, _} = :file.position(file, :eof)
 
     # Boot-time approximation: surviving records are at least this old, so
     # the age trigger under-fires by at most one boot-to-sweep interval.
@@ -150,16 +135,15 @@ defmodule Flezha.State.WalWriter.Boot do
     durable = RemoteGate.durable_through(state, last_seq, dedup.outbox_flushed_seq)
 
     {redrive, max_consumed} =
-      Epoch.scan_effect_records_above(state, file, dedup.outbox_flushed_seq, durable)
+      Epoch.scan_effect_records_above(state, dedup.outbox_flushed_seq, durable)
 
     if max_consumed >= 0 and cut == nil,
       do: InputLog.record_consumed(rc, state.cell_id, max_consumed)
 
     state = %{
       state
-      | file_handle: file,
-        seq_index: SeqIndex.new(size),
-        last_persisted_seq: last_seq,
+      | last_persisted_seq: last_seq,
+        synced_seq: last_seq,
         oldest_unsnapshotted_at: oldest,
         outbox_flushed_seq: dedup.outbox_flushed_seq,
         outbox_epoch: dedup.epoch,
@@ -177,8 +161,8 @@ defmodule Flezha.State.WalWriter.Boot do
     end
   end
 
-  # A bump whose lineage record landed and whose dedup file did not runs its disk step
-  # again, in place of the uncut WAL's re-drive; the scan read every record it keeps.
+  # A bump whose lineage record landed and whose dedup file did not runs its log step
+  # again, in place of the uncut WAL's re-drive.
   defp complete_bump(state, nil), do: state
 
   defp complete_bump(state, {:above, seq}) do

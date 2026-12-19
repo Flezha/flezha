@@ -7,18 +7,27 @@ defmodule Flezha.State.WalWriter.State do
   that owns it — a sibling naming its parent is a dependency cycle, and the
   struct is the one thing all five genuinely share.
 
-  Field groups, in the order they appear: identity and the open file; the
+  Field groups, in the order they appear: identity and the stripe; the
   liveness cursors the `Watchdog` reads; the resolved `limits`; back-pressure
-  and credit; the effectively-once outbox; and the two per-file indexes.
+  and credit; the effectively-once outbox; and the header index.
   """
 
   alias Flezha.State.Frame
-  alias Flezha.State.{Paths, SeqIndex}
+  alias Flezha.State.Paths
 
   defstruct [
     :cell_id,
-    :file_handle,
-    :wal_path,
+    # The `Flezha.State.CellLog` stripe this Cell appends to, set once its boot
+    # read the log; `nil` before.
+    :stripe,
+    # Syncs asked of the stripe and not yet answered, oldest first, each the
+    # batch it covers (`t:batch/0`). The stripe answers in the order they were asked.
+    :syncing,
+    # The highest seq a sync covered.
+    :synced_seq,
+    # What the replica sender knows this Cell's records by; a cut or a rewind
+    # renews it, so a replica pulls them whole rather than appending a delta.
+    :published_as,
     :last_persisted_seq,
     :last_advance_at,
     :last_change_seen_at,
@@ -76,22 +85,19 @@ defmodule Flezha.State.WalWriter.State do
     # `outbox_durable_seq` advances on every fsynced record, so a Cell that
     # persists state but emits nothing would read as a frozen outbox forever.
     :outbox_last_seq,
-    # A `Flezha.State.SeqIndex` over the file: a cut at either end finds its
-    # boundary within one sample span and copies only the kept side.
-    :seq_index,
-    # Batched appends owed their reply: `{from, reply}` newest first, answered
-    # in append order once the records are synced.
+    # Batched appends owed their reply: `{from, reply}` newest first,
+    # answered in append order once the records are synced.
     :sync_waiters,
     # Callers waiting for a record to be durable: `{from, seq}`, each answered
     # by the sync that makes its seq durable.
     :durable_waiters,
-    # `header => seq` of every record still in the file, for a log whose
+    # `header => seq` of every record still in the log, for a log whose
     # appends dedup on their header (a record log's barrier).
-    # Built from the file on the first keyed append, never for a flow relay WAL.
+    # Built from the log on the first keyed append, never for a flow relay WAL.
     :header_index,
-    # The record this writer's file refused (`Flezha.State.RecordFrame`), or
+    # The record this Cell's log refused (`Flezha.State.Frame`), or
     # `nil`. Set, the writer stays alive and answers every request that would
-    # write or cut with the refusal: the file holds records the controller
+    # write or cut with the refusal: the log holds records the controller
     # acknowledged and cannot parse past, and a `:transient` child that raised
     # here would be restarted straight back into it.
     :refusal,
@@ -99,10 +105,29 @@ defmodule Flezha.State.WalWriter.State do
     :disk_refused
   ]
 
+  @typedoc """
+  A sync asked of the stripe: the last seq it covers, the bytes appended since
+  the sync before it, their credit, the replies owed once it lands, when its
+  first record was appended, when it was asked (monotonic µs), and the Cell's
+  record bytes through it under the name it was asked under (`published_as`).
+  """
+  @type batch :: %{
+          seq: integer(),
+          bytes: non_neg_integer(),
+          credit: map(),
+          waiters: [{GenServer.from(), term()}],
+          since: integer(),
+          t0: integer(),
+          length: non_neg_integer(),
+          published_as: reference()
+        }
+
   @type t :: %__MODULE__{
           cell_id: Paths.cell_id(),
-          file_handle: :file.io_device(),
-          wal_path: binary(),
+          stripe: non_neg_integer() | nil,
+          syncing: :queue.queue(batch()),
+          synced_seq: integer(),
+          published_as: reference(),
           last_persisted_seq: integer(),
           last_advance_at: integer(),
           last_change_seen_at: integer(),
@@ -133,7 +158,6 @@ defmodule Flezha.State.WalWriter.State do
           outbox_awaiting: %{optional(Outbox.key()) => map()},
           outbox_inflight: :queue.queue({Outbox.key(), integer()}),
           outbox_last_seq: integer(),
-          seq_index: SeqIndex.t(),
           sync_waiters: [{GenServer.from(), term()}],
           durable_waiters: [{GenServer.from(), non_neg_integer()}],
           header_index: %{optional(binary()) => non_neg_integer()} | nil,

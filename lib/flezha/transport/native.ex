@@ -186,6 +186,31 @@ defmodule Flezha.Transport.Native do
   @spec lock_state_root(String.t()) :: {:ok, String.t()} | {:error, String.t()}
   def lock_state_root(_state_root), do: :erlang.nif_error(:not_loaded)
 
+  # --- The shared Cell log (`Flezha.State.CellLog`) ---
+
+  @doc false
+  def cell_log_open(_root, _stripes, _segment_bytes), do: :erlang.nif_error(:not_loaded)
+  @doc false
+  def cell_log_stripe_of(_log, _cell_id), do: :erlang.nif_error(:not_loaded)
+  @doc false
+  def cell_log_append(_log, _cell_id, _frames), do: :erlang.nif_error(:not_loaded)
+  @doc false
+  def cell_log_control(_log, _cell_id, _op), do: :erlang.nif_error(:not_loaded)
+  @doc false
+  def cell_log_sync(_log, _stripe, _pid, _tag), do: :erlang.nif_error(:not_loaded)
+  @doc false
+  def cell_log_sync_wait(_log, _stripe), do: :erlang.nif_error(:not_loaded)
+  @doc false
+  def cell_log_read(_log, _cell_id, _from, _to), do: :erlang.nif_error(:not_loaded)
+  @doc false
+  def cell_log_tail(_log, _cell_id), do: :erlang.nif_error(:not_loaded)
+  @doc false
+  def cell_log_cells(_log, _relay_class), do: :erlang.nif_error(:not_loaded)
+  @doc false
+  def cell_log_reclaim(_log, _age_ms), do: :erlang.nif_error(:not_loaded)
+  @doc false
+  def cell_log_close(_log), do: :erlang.nif_error(:not_loaded)
+
   @doc """
   The lock file this OS process holds, `""` before it has claimed one — asked
   of the claim itself rather than of a copy kept beside it.

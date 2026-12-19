@@ -12,7 +12,7 @@ defmodule Flezha.State.TestHelpers do
   import FlezhaTest.Helper.MessageTestHelper, only: [collect: 1]
 
   alias Flezha.State.Frame
-  alias Flezha.State.{FsyncBatcher, Outbox, Paths, Supervisor, WalWriter}
+  alias Flezha.State.{CellLog, FsyncBatcher, Outbox, Paths, Supervisor, WalWriter}
   alias FlezhaTest.Helper.NodeTestHelper
   alias FlezhaTest.Helper.WireEncoders
 
@@ -237,9 +237,10 @@ defmodule Flezha.State.TestHelpers do
       DynamicSupervisor.terminate_child(sup, pid)
     end
 
+    # The open log keeps its directory; its records go by a drop.
+    :ok = CellLog.drop_class(nil)
     state_root = Paths.state_root()
-    File.rm_rf(state_root)
-    File.mkdir_p(state_root)
+    for name <- File.ls!(state_root), name != "_log", do: File.rm_rf(Path.join(state_root, name))
     :ok
   end
 
@@ -325,11 +326,17 @@ defmodule Flezha.State.TestHelpers do
   """
   @spec record_seqs(Path.t()) :: {:ok, [non_neg_integer()]} | {:error, Frame.refusal()}
   def record_seqs(path) do
-    with {:ok, seqs} <-
-           Flezha.State.RecordFrame.fold_path(path, [], fn {seq, _h, _b}, acc ->
-             {:cont, [seq | acc]}
-           end),
-         do: {:ok, Enum.reverse(seqs)}
+    {:ok, device} = :file.open(path, [:raw, :read, :binary])
+
+    try do
+      with {:ok, seqs} <-
+             Flezha.State.RecordFrame.fold_records(device, path, [], fn {seq, _h, _b}, acc ->
+               {:cont, [seq | acc]}
+             end),
+           do: {:ok, Enum.reverse(seqs)}
+    after
+      :file.close(device)
+    end
   end
 
   @doc """
@@ -348,20 +355,17 @@ defmodule Flezha.State.TestHelpers do
   end
 
   @doc """
-  Write one Cell's WAL holding a single record stamped by `sdk_lang`.
+  Make one Cell's records a single record stamped by `sdk_lang`.
 
   The fixture behind every "what language wrote this state" assertion: the
   placement guard resolves a factory's established language from byte 0 of a
-  record header, so a test needs a real on-disk WAL rather than a stub.
+  record header, so a test needs a real persisted record rather than a stub.
   """
   @spec write_wal_of_lang(Paths.cell_id(), byte()) :: :ok
   def write_wal_of_lang(cell_id, sdk_lang) do
     body = "state-bytes"
     header = WireEncoders.encode_header(sdk_lang, 0, 1, Frame.format_id(:postcard), body)
-    path = Paths.wal_path(cell_id)
-
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, build_wal_record(0, header, body))
+    put_records(cell_id, build_wal_record(0, header, body))
   end
 
   @doc """
@@ -373,19 +377,75 @@ defmodule Flezha.State.TestHelpers do
   end
 
   @doc """
-  Write `seqs` as a Cell's WAL, creating the directory. `tag` distinguishes
+  Make `seqs` a Cell's records, creating its directory. `tag` distinguishes
   two writers' records for the same seq range, which is what a cross-writer
   collision case needs.
   """
-  def write_wal(cell_id, seqs, tag \\ "change") do
+  def write_wal(cell_id, seqs, tag \\ "change"), do: put_records(cell_id, wal_records(seqs, tag))
+
+  @doc "Append `seqs` to a Cell's records, synced."
+  def append_wal(cell_id, seqs, tag \\ "change"),
+    do: append_records(cell_id, wal_records(seqs, tag))
+
+  @doc """
+  Leave `frames` in the per-Cell `.wal` an older build kept, for the writer's
+  boot to import; answers its path.
+  """
+  def write_legacy_wal(cell_id, frames) do
     path = Paths.wal_path(cell_id)
     File.mkdir_p!(Path.dirname(path))
-    File.write!(path, wal_records(seqs, tag))
+    File.write!(path, frames)
+    path
   end
 
-  @doc "Append `seqs` to a Cell's existing WAL."
-  def append_wal(cell_id, seqs, tag \\ "change") do
-    File.write!(Paths.wal_path(cell_id), wal_records(seqs, tag), [:append])
+  @doc """
+  Flip the last body byte of `frame`, one of `cell_id`'s synced records, in the
+  log's segment: its newest copy, which a replaced Cell's live one is.
+  """
+  def corrupt_logged(cell_id, frame) do
+    dir = Path.join([Paths.state_root(), "_log", Integer.to_string(CellLog.stripe_of(cell_id))])
+
+    {path, at} =
+      dir
+      |> Path.join("*.seg")
+      |> Path.wildcard()
+      |> Enum.sort(:desc)
+      |> Enum.find_value(fn path ->
+        case :binary.matches(File.read!(path), frame) do
+          [] -> nil
+          found -> with({at, size} <- List.last(found), do: {path, at + size - 1})
+        end
+      end)
+
+    {:ok, file} = :file.open(path, [:raw, :read, :write, :binary])
+    {:ok, <<byte>>} = :file.pread(file, at, 1)
+    :ok = :file.pwrite(file, at, <<Bitwise.bxor(byte, 0xFF)>>)
+    :ok = :file.close(file)
+  end
+
+  @doc "Append framed records to a Cell's records, synced."
+  def append_records(cell_id, frames) do
+    {:ok, _pos} = CellLog.append(cell_id, frames)
+    {:ok, _pos} = CellLog.sync_wait(CellLog.stripe_of(cell_id))
+    :ok
+  end
+
+  @doc "Make `frames` a Cell's records, synced, as a landing does (`Ref.put_records/2`)."
+  def put_records(cell_id, frames) do
+    File.mkdir_p!(Paths.state_dir(cell_id))
+    :ok = Flezha.State.Ref.put_records({:cell, cell_id}, frames)
+  end
+
+  @doc "The seqs of a Cell's records, oldest first."
+  def cell_seqs(cell_id) do
+    {:ok, seqs} = CellLog.fold(cell_id, [], fn {seq, _h, _b}, acc -> {:cont, [seq | acc]} end)
+    Enum.reverse(seqs)
+  end
+
+  @doc "A Cell's records, as its WAL would hold them (`Ref.records/1`)."
+  def records!(cell_id) do
+    {:ok, bytes} = Flezha.State.Ref.records({:cell, cell_id})
+    bytes
   end
 
   @doc "The framed bytes of `seqs`, as they land on disk."
@@ -393,8 +453,15 @@ defmodule Flezha.State.TestHelpers do
     Enum.map_join(seqs, fn seq -> build_wal_record(seq, "#{tag}-#{seq}") end)
   end
 
-  @doc "Remove every durable file one Cell owns."
+  @doc "Lose a class's state as a lost disk would: its records and its directory."
+  def lose_class(relay_class) do
+    :ok = CellLog.drop_class(relay_class)
+    File.rm_rf!(Paths.class_dir(relay_class))
+  end
+
+  @doc "Remove every record and durable file one Cell owns."
   def wipe_cell(cell_id) do
+    :ok = CellLog.replace(cell_id, "")
     Enum.each(Paths.cell_files(cell_id), &File.rm/1)
   end
 
@@ -411,7 +478,7 @@ defmodule Flezha.State.TestHelpers do
   def uniq(), do: Integer.to_string(System.unique_integer([:positive]))
 
   @doc """
-  Point a record log's process (a WAL writer or an input log) at `device`:
+  Point an input log's process at `device`:
   `/dev/full`, a disk that is always full (every write answers
   `{:error, :enospc}` and a datasync fails), or `/dev/null`, one that takes
   every write and fails every datasync. Opened inside it, since a raw handle
@@ -423,6 +490,35 @@ defmodule Flezha.State.TestHelpers do
       {:ok, full} = :file.open(device, [:raw, :write, :binary])
       %{state | file_handle: full}
     end)
+  end
+
+  @doc """
+  Make the shared log refuse `writer`'s next `op` as a full disk does: `:append`
+  answers `{:error, :enospc}`, `:sync` sends the writer `{:error, :einval}`.
+  Other writers are untouched. Needs Mimic's global mode.
+  """
+  @spec refuse_log(pid(), :append | :sync) :: module()
+  def refuse_log(writer, op \\ :append) do
+    armed = :atomics.new(1, [])
+    :ok = :atomics.put(armed, 1, 1)
+    # Both calls run in the writer itself.
+    fire? = fn -> self() == writer and :atomics.exchange(armed, 1, 0) == 1 end
+
+    case op do
+      :append ->
+        Mimic.stub(CellLog, :append, fn cell_id, frames ->
+          if fire?.(),
+            do: {:error, :enospc},
+            else: Mimic.call_original(CellLog, :append, [cell_id, frames])
+        end)
+
+      :sync ->
+        Mimic.stub(CellLog, :sync, fn stripe, pid, tag ->
+          if fire?.(),
+            do: send(pid, {tag, {:error, :einval}}) && :ok,
+            else: Mimic.call_original(CellLog, :sync, [stripe, pid, tag])
+        end)
+    end
   end
 
   @doc """

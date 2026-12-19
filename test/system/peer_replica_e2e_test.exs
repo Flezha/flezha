@@ -78,6 +78,8 @@ defmodule FlezhaTest.System.PeerReplicaE2ETest do
     assert wait_until(fn -> runs_on(ns, id) == b end, 30_000)
     assert wait_until(fn -> RelayTestHelper.text_inputs(id, ns) == ~w(one two three) end, 30_000)
     refute holds_replica?(b, id)
+    # Promoted into the shared log: no per-Cell file is left behind.
+    assert :erpc.call(b, Flezha.State.CellLog.Files, :wal_files, [id]) == []
   end
 
   # fails when: a controller left at the default replicates anything.
@@ -109,6 +111,9 @@ defmodule FlezhaTest.System.PeerReplicaE2ETest do
 
   defp holds_replica?(node, id),
     do: Enum.any?(:erpc.call(node, Paths, :aside_classes, [:replica]), &(elem(&1, 0) == id))
+
+  # A Cell's records come from the owner's shared log and the replica's file.
+  defp read(node, {:cell, _} = ref), do: :erpc.call(node, Flezha.State.Ref, :records, [ref])
 
   defp read(node, ref),
     do: :erpc.call(node, File, :read, [:erpc.call(node, Replica, :log_path, [ref])])

@@ -318,6 +318,13 @@ defmodule Flezha.Config.Keys do
     {:wal_hard_watermark_bytes, :int, nil,
      key: true, derived: {:factor, :wal_high_watermark_bytes, 4}},
     {:wal_pending_msg_cap, :positive_int, 5_000, key: true},
+    # The node's shared Cell logs (`Flezha.State.CellLog`): the stripes that take
+    # appends, 1-64 (unset: the online schedulers, at most 16), and the size each
+    # segment file is preallocated to.
+    {:state_log_stripes, :positive_int, nil,
+     key: true, env: "FLEZHA_STATE_LOG_STRIPES", env_default: [test: 2]},
+    {:state_log_segment_bytes, :positive_int, 67_108_864,
+     key: true, env_default: [test: 1_048_576]},
     {:outbox_inflight_max, :positive_int, 1_000, key: true},
     # The answers one callee relay owes the callers waiting on it, outside
     # callers and relays alike; a call past it is refused `call.busy`

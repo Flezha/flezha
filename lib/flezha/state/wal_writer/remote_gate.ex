@@ -62,6 +62,11 @@ defmodule Flezha.State.WalWriter.RemoteGate do
 
   def new(_cell_id, :stage), do: nil
 
+  @doc "Whether the gate holds nothing and ships nothing."
+  @spec idle?(map()) :: boolean()
+  def idle?(%{remote: nil}), do: true
+  def idle?(%{remote: gate}), do: :queue.is_empty(gate.held) and gate.shipping == nil
+
   @doc """
   Everything appended is synced: acknowledge it, at once without the gate, or
   behind the remote ship with it.
