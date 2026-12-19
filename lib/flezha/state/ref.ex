@@ -35,6 +35,12 @@ defmodule Flezha.State.Ref do
 
   @doc "Local WAL path of a reference read as a seq range, `nil` for a packed one."
   @callback wal_path(t()) :: binary() | nil
+  @doc "A seq-addressed reference's records as its WAL frames them, `\"\"` for none."
+  @callback records(t()) :: {:ok, binary()} | {:error, term()}
+  @doc "Make `bytes`, WAL frames, a seq-addressed reference's records, synced."
+  @callback put_records(t(), binary()) :: :ok | {:error, term()}
+  @doc "What changes whenever records kept outside `files/1` change, `nil` for none."
+  @callback records_mark(t()) :: term()
   @doc "A packed reference's files holding bytes now, as `{root, names}`; `nil` for a WAL kind."
   @callback payload_files(t()) :: {binary(), [binary()]} | nil
   @doc "Every path a node-to-node transfer moves for `ref` (its WAL by default), present or not."
@@ -63,6 +69,11 @@ defmodule Flezha.State.Ref do
       @behaviour Flezha.State.Ref
 
       def wal_path(_ref), do: nil
+
+      def records(ref), do: Flezha.State.Ref.read_wal(wal_path(ref))
+      def put_records(ref, bytes), do: Flezha.State.Ref.install_wal(wal_path(ref), bytes)
+      def records_mark(_ref), do: nil
+
       def payload_files(_ref), do: nil
       def files(ref), do: List.wrap(wal_path(ref))
       def file_path(ref, name), do: Enum.find(files(ref), &(Path.basename(&1) == name))
@@ -100,6 +111,8 @@ defmodule Flezha.State.Ref do
   def state_key({_kind, identity}), do: identity
 
   def wal_path(ref), do: module(ref).wal_path(ref)
+  def records(ref), do: module(ref).records(ref)
+  def put_records(ref, bytes), do: module(ref).put_records(ref, bytes)
   def payload_files(ref), do: module(ref).payload_files(ref)
   def files(ref), do: module(ref).files(ref)
   def file_path(ref, name), do: module(ref).file_path(ref, name)
@@ -112,6 +125,26 @@ defmodule Flezha.State.Ref do
   def land(ref, arrival, fetch), do: module(ref).land(ref, arrival, fetch)
   def seed_floor(ref), do: module(ref).seed_floor(ref)
 
+  @doc "A WAL file's bytes, `\"\"` for none; what `records/1` reads for a kind kept in one."
+  @spec read_wal(binary() | nil) :: {:ok, binary()} | {:error, term()}
+  def read_wal(nil), do: {:error, :not_seq_addressed}
+
+  def read_wal(path) do
+    case File.read(path) do
+      {:error, :enoent} -> {:ok, ""}
+      read -> read
+    end
+  end
+
+  @doc "Install `bytes` as a WAL file, synced; what `put_records/2` does for a kind kept in one."
+  @spec install_wal(binary() | nil, binary()) :: :ok | {:error, term()}
+  def install_wal(nil, _bytes), do: {:error, :not_seq_addressed}
+
+  def install_wal(path, bytes) do
+    File.mkdir_p!(Path.dirname(path))
+    Flezha.State.Paths.atomic_install(path, &:file.write(&1, bytes), :wal_transfer)
+  end
+
   @doc "`{root, names}` keeping only the names under `root` that hold bytes."
   @spec present(binary(), [binary()]) :: {binary(), [binary()]}
   def present(root, names), do: {root, Enum.filter(names, &non_empty?(Path.join(root, &1)))}
@@ -123,8 +156,8 @@ defmodule Flezha.State.Ref do
 
   @doc """
   A digest of the identity, size and times of every local file of `ref`, from
-  stats alone: it changes whenever one of them is written, replaced, added or
-  removed.
+  stats alone, and of where records kept outside them stand (`records_mark/1`):
+  it changes whenever one of them is written, replaced, added or removed.
   """
   @spec fingerprint(t()) :: binary()
   def fingerprint(ref) do
@@ -134,7 +167,9 @@ defmodule Flezha.State.Ref do
         nil -> files(ref)
       end
 
-    paths |> Enum.map(&file_stat/1) |> :erlang.term_to_binary() |> :erlang.md5()
+    [module(ref).records_mark(ref) | Enum.map(paths, &file_stat/1)]
+    |> :erlang.term_to_binary()
+    |> :erlang.md5()
   end
 
   defp file_stat(path) do

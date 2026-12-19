@@ -63,12 +63,10 @@ defmodule Flezha.State.Durable do
   @columns [:file, :frame, :durability, :in_progress_suffix, :unique?, :create_dir?]
 
   @table [
-    {:wal, "lib/flezha/state/wal_writer.ex", :record, :batched, ".rewriting", false, true},
+    {:cell_log, "lib/flezha/state/cell_log.ex", :record, :batched, ".rewriting", false, true},
     {:input_log, "lib/flezha/state/input_log/server.ex", :record, :batched, ".rewriting", false,
      true},
     {:effects_log, "lib/flezha/state/input_log/server.ex", :record, :inline, ".rewriting", false,
-     true},
-    {:task_journal, "lib/flezha/state/task_journal.ex", :record, :batched, ".rewriting", false,
      true},
     {:snapshot, "lib/flezha/state/snapshot.ex", :whole, :inline, ".tmp", false, true},
     {:outbox_dedup, "lib/flezha/state/lineage.ex", :whole, :batched, ".tmp", false, false},

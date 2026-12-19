@@ -57,11 +57,22 @@ defmodule Mix.Tasks.Bench.InputsTest do
             {[rate: 10], :cell, :cast, "--shape cell"},
             {[payload_bytes: 64], :sleeping, :cast, "--shape sleeping"},
             {[payload_bytes: 0], :regression, :cast, "--payload-bytes must be a positive"},
-            {[payload_bytes: 8, latency: true], :regression, :cast, "use at least"}
+            {[payload_bytes: 8, latency: true], :regression, :cast, "use at least"},
+            {[cells: 0], :dynamic, :cast, "--cells must be a positive"},
+            {[cells: 100], :cell, :cast, "--cells applies to a keyed shape"}
           ] do
         error = assert_raise Mix.Error, fn -> parse(opts, shape, via) end
         assert error.message =~ message
       end
+    end
+
+    test "--cells spreads a keyed shape's inputs over that many keys" do
+      inputs = parse([cells: 1000], :tier)
+      assert inputs.cells == 1000
+      assert Inputs.build(inputs, :tier, "flow_test_3", 1009, 0) == "k9:test_msg_flow_test_3_1009"
+
+      assert Inputs.build(parse([]), :tier, "flow_test_3", 1009, 0) ==
+               "k1:test_msg_flow_test_3_1009"
     end
 
     test "the header names the payload, the send mode and latency" do

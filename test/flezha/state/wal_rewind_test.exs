@@ -13,7 +13,7 @@ defmodule Flezha.State.WalRewindTest do
 
   alias Flezha.Relay.ClassRegistry
 
-  alias Flezha.State.{InputLog, Paths, RecordFrame, Supervisor, TestHelpers, WalWriter}
+  alias Flezha.State.{InputLog, Paths, Supervisor, TestHelpers, WalWriter}
   alias FlezhaTest.Helper.WireEncoders
 
   setup do
@@ -54,23 +54,7 @@ defmodule Flezha.State.WalRewindTest do
     WalWriter.fsync(pid)
   end
 
-  defp wal_seqs(cell_id) do
-    path = Paths.wal_path(cell_id)
-    {:ok, device} = :file.open(path, [:raw, :read, :binary])
-
-    try do
-      collect(device, 0, [])
-    after
-      :file.close(device)
-    end
-  end
-
-  defp collect(device, position, acc) do
-    case RecordFrame.decode_record(device, position) do
-      {:ok, seq, _h, _b, consumed} -> collect(device, position + consumed, [seq | acc])
-      {:error, _reason, _extent} -> Enum.reverse(acc)
-    end
-  end
+  defp wal_seqs(cell_id), do: TestHelpers.cell_seqs(cell_id)
 
   describe "rewind_to/3" do
     test "keeps the records at or below the boundary and drops the rest", ctx do

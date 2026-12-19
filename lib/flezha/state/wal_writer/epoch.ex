@@ -15,8 +15,7 @@ defmodule Flezha.State.WalWriter.Epoch do
 
   alias Flezha.Runner.FleetManager.Marks
   alias Flezha.State.{Frame, Wire}
-  alias Flezha.State.{FsyncBatcher, InputLog, Lineage, Metrics, Paths, RecordFrame, Replica}
-  alias Flezha.State.SeqIndex
+  alias Flezha.State.{CellLog, FsyncBatcher, InputLog, Lineage, Metrics, Paths, Replica}
   alias Flezha.State.WalWriter.{Admission, RemoteGate, Settlement, State}
 
   # A frame from a session a takeover superseded, or from a runner that is not
@@ -154,7 +153,7 @@ defmodule Flezha.State.WalWriter.Epoch do
     # Seq `-1` = no baseline seen yet, and the offset starts from the folded
     # one; a first record already at or after the target means the rewind
     # would have to go below the retained history.
-    RecordFrame.fold_records(state.file_handle, state.wal_path, {-1, state.folded_offset}, fn
+    CellLog.fold(state.cell_id, {-1, state.folded_offset}, fn
       {seq, header, body}, {seq_acc, offset_acc} ->
         case Wire.decode_effect_record(header, body) do
           %{event_time: event_time} when event_time >= target ->
@@ -179,9 +178,9 @@ defmodule Flezha.State.WalWriter.Epoch do
   defp baseline_result(seq, offset), do: {:ok, %{seq: seq, consumed_offset: offset}}
 
   @doc """
-  The highest input offset `cell_id` consumed through seq `upto`, read from disk
-  (`-1` for none): the folded offset once `upto` reaches the newest snapshot, and
-  the WAL records through `upto`. `:latest` is every durable record: behind the
+  The highest input offset `cell_id` consumed through seq `upto`, read from the
+  log (`-1` for none): the folded offset once `upto` reaches the newest snapshot,
+  and the records through `upto`. `:latest` is every durable record: behind the
   remote gate those at or below the persisted flush cursor; a writer passes its own.
   """
   @spec floor(Paths.cell_id(), :latest | integer()) :: integer() | {:error, Frame.refusal()}
@@ -196,19 +195,20 @@ defmodule Flezha.State.WalWriter.Epoch do
       {_seq, header, body}, acc -> {:cont, max(acc, consumed(header, body))}
     end
 
-    with {:ok, offset} <- RecordFrame.fold_path(Paths.wal_path(cell_id), seed, fold), do: offset
+    with {:ok, offset} <- CellLog.fold(cell_id, seed, fold), do: offset
   end
 
   defp consumed(header, body), do: consumed_offset_of(Wire.decode_effect_record(header, body))
 
   @doc """
   Fold what `holder`'s records through its gate's bound consumed into its lineage
-  record, then cut its WAL below `seq + 1`. `holder` is a writer's state, or an
-  offline cut's with the persisted flush cursor as `outbox_durable_seq`. Answers
-  `:ok`, `:none` or `{:error, reason}` (nothing cut) with the holder.
+  record, then cut its records below `seq + 1`. `holder` is a writer's state, or
+  an offline cut's with the persisted flush cursor as `outbox_durable_seq`.
+  Answers `:ok`, `:none` with nothing below the cut, or `{:error, reason}`
+  (nothing cut), with the holder.
   """
-  @spec cut_below(map(), non_neg_integer(), non_neg_integer()) :: {term(), map()}
-  def cut_below(%{cell_id: {_, _, key} = cell_id} = holder, seq, min_bytes) do
+  @spec cut_below(map(), non_neg_integer()) :: {term(), map()}
+  def cut_below(%{cell_id: {_, _, key} = cell_id} = holder, seq) do
     bound = RemoteGate.durable_through(holder, seq, holder.outbox_durable_seq)
 
     folded =
@@ -220,26 +220,25 @@ defmodule Flezha.State.WalWriter.Epoch do
           {:ok, holder}
       end
 
-    with {:ok, %{wal_path: path, file_handle: device, seq_index: index} = holder} <- folded do
-      # Before the rewrite: a reader of the published length never reads the new file at it.
-      Replica.unpublish({:cell, cell_id})
-
-      case RecordFrame.cut_below(path, device, index, seq + 1, min_bytes) do
-        {:ok, _cut, file, index} -> {:ok, %{holder | file_handle: file, seq_index: index}}
-        not_cut -> {not_cut, holder}
-      end
+    with {:ok, holder} <- folded,
+         {:ok, {low, _high, _bytes, _end}} when low <= seq <- CellLog.tail(cell_id),
+         # A replica reading the published length never reads the cut records at it.
+         :ok <- Replica.unpublish({:cell, cell_id}),
+         :ok <- CellLog.cut(cell_id, seq) do
+      {:ok, holder}
     else
+      {:ok, _nothing_below} -> {:none, holder}
       failed -> {failed, holder}
     end
   end
 
   @doc """
   The inter-tasklet values `cell_id`'s WAL records kept for inputs above
-  `floor`, in record order, read from the file alone.
+  `floor`, in record order, read from the log alone.
   """
   @spec edges_above(Paths.cell_id(), integer()) :: [Wire.edge()]
   def edges_above(cell_id, floor) do
-    case RecordFrame.fold_path(Paths.wal_path(cell_id), [], fn {_seq, header, body}, acc ->
+    case CellLog.fold(cell_id, [], fn {_seq, header, body}, acc ->
            case Wire.decode_effect_record(header, body) do
              %{edges: [_ | _] = edges} ->
                {:cont, Enum.reverse(Enum.filter(edges, &above?(&1, floor)), acc)}
@@ -290,11 +289,11 @@ defmodule Flezha.State.WalWriter.Epoch do
   through its dispatch, so `durable` is the acknowledged seq there and the last
   record otherwise.
   """
-  def scan_effect_records_above(state, device, cursor, durable) do
-    # Both callers walked this file to its end immediately before, so a record
-    # that does not decode here is impossible, not a case to answer.
+  def scan_effect_records_above(state, cursor, durable) do
+    # Both callers read this Cell's tail from the log immediately before, so a
+    # refused record here is impossible, not a case to answer.
     {:ok, {acc, max_consumed}} =
-      RecordFrame.fold_records(device, state.wal_path, {[], state.folded_offset}, fn
+      CellLog.fold(state.cell_id, {[], state.folded_offset}, fn
         {seq, header, body}, {acc, max_consumed} = unchanged ->
           case Wire.decode_effect_record(header, body) do
             nil ->
@@ -312,15 +311,11 @@ defmodule Flezha.State.WalWriter.Epoch do
   end
 
   @doc """
-  Cut the WAL and the snapshots above `seq`, re-derive what the boundary left
-  un-flushed from the rewritten file, and open the next epoch on it.
+  Drop the records and the snapshots above `seq`, re-derive what the boundary
+  left un-flushed from the records kept, and open the next epoch on them.
 
-  Answers `{:ok, state}`, `{:error, reason, state}` with nothing cut when the
-  lineage install fails, or `{:error, refusal, state}` when locating the
-  boundary refused a record: the cut keeps `[0, bound)` and renames it into
-  place, so a boundary taken at a record that did not decode would delete the
-  valid records between it and the seq the caller asked to rewind to. The
-  writer that owns the file then refuses to serve rather than cutting.
+  Answers `{:ok, state}`, or `{:error, reason, state}` with nothing dropped
+  when the lineage install or the log refuses.
   """
   def rewind(state, seq, epoch) do
     changes = %{
@@ -339,45 +334,36 @@ defmodule Flezha.State.WalWriter.Epoch do
   def rewind_disk(state, seq) do
     Replica.unpublish({:cell, state.cell_id})
 
-    case RecordFrame.cut_above(state.wal_path, state.file_handle, state.seq_index, seq + 1) do
-      {:ok, file, seq_index} -> {:ok, do_rewind(state, seq, file, seq_index)}
-      {:error, refusal} -> {:error, refusal, %{state | refusal: refusal}}
+    case CellLog.rewind(state.cell_id, seq) do
+      :ok -> {:ok, do_rewind(state, seq)}
+      {:error, reason} -> {:error, reason, state}
     end
   end
 
-  # The disk refused a write or a sync: nothing written since the last sync is
-  # known durable, so it is cut, its credit released and its waiters refused,
-  # retryably; a runner's Cell opens a gap, which pulls its state.
+  # The log refused a sync: nothing appended since the last sync is known
+  # durable, so it is dropped, its credit released and its waiters refused,
+  # retryably; a runner's Cell opens a gap, which pulls its state. A stripe
+  # that refuses a sync refuses every write after it, so the drop is only
+  # noted and the records kept until the node restarts.
   def drop_unsynced(state, reason) do
-    bound = state.seq_index.end - state.pending_bytes
-
-    # Read through a fresh handle: the one the disk refused may not read.
-    {:ok, reader} = :file.open(state.wal_path, [:raw, :read, :binary])
-
-    floor =
-      case RecordFrame.decode_record(reader, bound) do
-        {:ok, seq, _header, _body, _consumed} -> seq
-        _none -> state.last_persisted_seq + 1
-      end
-
-    _ = :file.close(reader)
-
-    {:ok, file} = RecordFrame.cut_in_place(state.wal_path, state.file_handle, bound)
+    floor = state.synced_seq + 1
+    _ = CellLog.rewind(state.cell_id, floor - 1)
 
     unless state.disk_refused,
       do: Logger.warning("[wal] #{inspect(state.cell_id)}: disk refused #{inspect(reason)}")
 
     refusal = {:error, {:wal_writer_unavailable, reason}}
-    Enum.each(state.sync_waiters, fn {from, _reply} -> GenServer.reply(from, refusal) end)
+
+    for %{waiters: waiters} <- [%{waiters: state.sync_waiters} | :queue.to_list(state.syncing)],
+        {from, _reply} <- waiters,
+        do: GenServer.reply(from, refusal)
+
     Metrics.put(state.metrics, :wal_seq, floor - 1)
-    Metrics.put(state.metrics, :wal_size_bytes, bound)
-    state = RemoteGate.reset(state, floor - 1)
+    state = RemoteGate.reset(unsynced_credit(state), floor - 1)
 
     state = %{
       state
-      | file_handle: file,
-        last_persisted_seq: floor - 1,
-        seq_index: SeqIndex.cut_above(state.seq_index, floor, bound),
+      | last_persisted_seq: floor - 1,
         header_index: nil,
         pending_bytes: 0,
         pending_since_us: nil,
@@ -386,21 +372,46 @@ defmodule Flezha.State.WalWriter.Epoch do
         disk_refused: reason
     }
 
+    refuse_owner(state)
+  end
+
+  @doc "Move the credit of the batches asked of the stripe back to the credit pending."
+  @spec unsynced_credit(State.t()) :: State.t()
+  def unsynced_credit(state) do
+    credit =
+      :queue.fold(
+        &Map.merge(&2, &1.credit, fn _k, a, b -> a + b end),
+        state.credit_pending,
+        state.syncing
+      )
+
+    %{state | credit_pending: credit, syncing: :queue.new()}
+  end
+
+  # The log refused an append; the records before it stay owed to the next sync.
+  def refuse_append(state, reason) do
+    unless state.disk_refused,
+      do: Logger.warning("[wal] #{inspect(state.cell_id)}: disk refused #{inspect(reason)}")
+
+    refuse_owner(%{state | disk_refused: reason})
+  end
+
+  defp refuse_owner(state) do
     if state.owning_runner,
       do: Admission.open_gap(state, state.owning_runner, :unsynced),
       else: state
   end
 
-  # A sync with a record written since the disk refused one ends the episode.
-  def disk_back(%{disk_refused: refused, pending_bytes: bytes} = state)
-      when refused != nil and bytes > 0 do
+  # A sync with a record appended since the log refused one ends the episode.
+  def disk_back(%{disk_refused: refused, last_persisted_seq: last} = state, seq)
+      when refused != nil and seq == last do
     Logger.warning("[wal] cell=#{inspect(state.cell_id)}: the disk takes writes again")
     %{state | disk_refused: nil}
   end
 
-  def disk_back(state), do: state
+  def disk_back(state, _seq), do: state
 
-  defp do_rewind(state, seq, file, seq_index) do
+  defp do_rewind(state, seq) do
     # Only the snapshots ABOVE the boundary die. The ones at or below it are
     # exactly the baselines a restore to `seq` needs.
     Enum.each(Paths.snapshot_paths(state.cell_id), fn {snap_seq, path} ->
@@ -412,19 +423,19 @@ defmodule Flezha.State.WalWriter.Epoch do
     # Records at or below the boundary are untouched history: those already
     # flushed stay flushed (re-emitting them under the new epoch would be churn
     # that overwrites each row with itself). Only what the boundary left
-    # un-flushed is still owed. Re-derive it from the rewritten file rather than
-    # filtering the in-memory queue — the file is the authority on what survived,
+    # un-flushed is still owed. Re-derive it from the log rather than
+    # filtering the in-memory queue — the log is the authority on what survived,
     # and the same scan yields the consumed-offset the input-log watermark must
     # fall back to: the rewound records reported this Cell's offsets, so the
     # watermark they advanced now claims inputs nothing has consumed, and the
     # next retention sweep would truncate the inputs the correction replays.
     flushed = min(state.outbox_flushed_seq, seq)
     durable = RemoteGate.durable_through(state, seq, state.outbox_durable_seq)
-    {surviving, max_consumed} = scan_effect_records_above(state, file, flushed, durable)
+    {surviving, max_consumed} = scan_effect_records_above(state, flushed, durable)
     {relay_class, _, _} = state.cell_id
     InputLog.rewind_consumed(relay_class, state.cell_id, max_consumed)
 
-    size = RecordFrame.file_size(state.wal_path)
+    size = CellLog.bytes(state.cell_id)
     now = State.now_ms()
     Metrics.put(state.metrics, :wal_size_bytes, size)
     Metrics.put(state.metrics, :wal_seq, seq)
@@ -433,10 +444,10 @@ defmodule Flezha.State.WalWriter.Epoch do
 
     state = %{
       state
-      | file_handle: file,
-        seq_index: seq_index,
-        header_index: nil,
+      | header_index: nil,
         last_persisted_seq: seq,
+        synced_seq: min(state.synced_seq, seq),
+        published_as: make_ref(),
         last_advance_at: now,
         pending_bytes: 0,
         pending_since_us: nil,

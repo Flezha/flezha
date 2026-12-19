@@ -5,7 +5,7 @@ defmodule FlezhaTest.Runner.StreamChannelTest do
   alias Flezha.Runner.ControlUnit
   alias Flezha.Runner.StreamChannel
   alias Flezha.Runner.StreamChannel.Prefix
-  alias Flezha.State.Paths
+  alias Flezha.State.{CellLog, Paths, TestHelpers}
   alias Flezha.State.Wire
   alias Flezha.Transport.LivenessCounters
   alias FlezhaTest.Helper.MessageTestHelper
@@ -380,14 +380,12 @@ defmodule FlezhaTest.Runner.StreamChannelTest do
       end)
 
       seg = {class, "task", "seg"}
-      wal = Paths.wal_path(seg)
-      File.mkdir_p!(Path.dirname(wal))
-      File.write!(wal, "dummy")
+      TestHelpers.write_wal(seg, 0..0)
 
       frame = Wire.encode_cell_id(class, "task", "seg")
       send(pid, {:flz_data, :ref_z, "delete_cell_state", frame, %{}})
 
-      assert NodeTestHelper.wait_until(fn -> not File.exists?(wal) end, 5_000),
+      assert NodeTestHelper.wait_until(fn -> not CellLog.any?(seg) end, 5_000),
              "the evicted steps Cell's state was kept"
     end
   end
@@ -413,8 +411,8 @@ defmodule FlezhaTest.Runner.StreamChannelTest do
       {:ok, shop} = StreamChannel.start_link({"shop", runner, :"#{name}_shop", :primary})
 
       cell = {victim, "main", "k1"}
-      files = [Paths.wal_path(cell), Paths.snapshot_path(cell, 3)]
-      File.mkdir_p!(Paths.state_dir(cell))
+      TestHelpers.write_wal(cell, 0..0)
+      files = [Paths.snapshot_path(cell, 3)]
       Enum.each(files, &File.write!(&1, "victim"))
 
       on_exit(fn ->
@@ -422,13 +420,13 @@ defmodule FlezhaTest.Runner.StreamChannelTest do
         ClassRegistry.delete(own)
       end)
 
-      %{shop: shop, runner: runner, own: own, victim: victim, files: files}
+      %{shop: shop, runner: runner, own: own, victim: victim, cell: cell, files: files}
     end
 
     # Fails when: a relay of another namespace with no record on this node is
     # admitted as unrecorded and its Cell deleted.
     test "naming an unrecorded relay of another namespace is refused and deletes nothing",
-         %{shop: shop, runner: runner, victim: victim, files: files} do
+         %{shop: shop, runner: runner, victim: victim, cell: cell, files: files} do
       log =
         ExUnit.CaptureLog.capture_log([level: :warning], fn ->
           send_delete(shop, Wire.encode_cell_id(victim, "main", "k1"))
@@ -436,14 +434,14 @@ defmodule FlezhaTest.Runner.StreamChannelTest do
         end)
 
       assert log =~ "#{inspect(victim)}, which belongs to \"billing\"; refused"
-      assert Enum.all?(files, &File.exists?/1), "billing's Cell state was deleted"
+      assert CellLog.any?(cell) and Enum.all?(files, &File.exists?/1), "billing's Cell state was deleted"
     end
 
     # Fails when: a relay class or tasklet id is joined into a path unchecked,
     # so the sender's own relay, or a class named past its namespace, walks
     # into another namespace's tree.
     test "a relay class or tasklet id naming another directory is refused at decode",
-         %{shop: shop, own: own, victim: victim, files: files} do
+         %{shop: shop, own: own, victim: victim, cell: cell, files: files} do
       log =
         ExUnit.CaptureLog.capture_log([level: :warning], fn ->
           send_delete(shop, Wire.encode_cell_id(own, "../../billing/#{victim}/main", "k1"))
@@ -452,7 +450,7 @@ defmodule FlezhaTest.Runner.StreamChannelTest do
 
       assert log =~ "delete_cell_state decode failed: :bad_cell_id"
       refute_received {:rem_relay, _, _}
-      assert Enum.all?(files, &File.exists?/1), "billing's Cell state was deleted"
+      assert CellLog.any?(cell) and Enum.all?(files, &File.exists?/1), "billing's Cell state was deleted"
     end
 
     # Fails when: the namespace rule refuses the unrecorded relay of the
@@ -461,13 +459,11 @@ defmodule FlezhaTest.Runner.StreamChannelTest do
          %{shop: shop} do
       mine = "shop_unrecorded_#{System.unique_integer([:positive])}"
       :ok = Paths.claim_namespace(mine, "shop")
-      wal = Paths.wal_path({mine, "main", "k1"})
-      File.mkdir_p!(Path.dirname(wal))
-      File.write!(wal, "mine")
+      TestHelpers.write_wal({mine, "main", "k1"}, 0..0)
 
       send_delete(shop, Wire.encode_cell_id(mine, "main", "k1"))
 
-      refute File.exists?(wal), "the session's own unrecorded Cell was kept"
+      refute CellLog.any?({mine, "main", "k1"}), "the session's own unrecorded Cell was kept"
       refute_received {:rem_relay, _, _}
     end
   end

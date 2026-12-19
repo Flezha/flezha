@@ -1,18 +1,20 @@
 defmodule FlezhaTest.System.DurableFrameE2ETest do
   @moduledoc """
-  The durable record frame, over a WAL a real runner wrote.
+  The durable record frame, over the records a real runner wrote.
 
   Every other test of the frame hands it bytes a test built. This one boots a
-  runner subprocess, drives real inputs through it, and folds the file that
-  comes out — which is the only place the encoder, the wire, the writer and the
-  restore are all the live ones. The rows are what a restore meets on disk:
+  runner subprocess, drives real inputs through it, and folds the Cell's
+  records in the shared log — which is the only place the encoder, the wire,
+  the writer and the restore are all the live ones. The rows are what a
+  restore meets on disk:
 
-    * **clean** — the two walks over the same file agree, record for record,
-      and the seqs are the ones the run produced;
-    * **torn tail** — a crash mid-append leaves a partial record; the log is
-      repaired to the last whole one and everything before it survives;
-    * **corrupt record** — a flipped bit mid-file is refused by name and
-      counted, and the records after it are still on disk afterwards.
+    * **clean** — the two walks over the same records agree, record for
+      record, and the seqs are the ones the run produced;
+    * **corrupt record** — a flipped bit in a middle record is refused by name
+      and counted, and the log's bytes are left as they were.
+
+  A torn tail is the log's own crash rule, scanned at its open
+  (`crates/flz_nif/src/cell_log`).
 
   Two rows are covered end to end elsewhere and are not repeated here: a
   restore across a schema migration is `schema_evolution_e2e_test.exs`, and a
@@ -33,8 +35,7 @@ defmodule FlezhaTest.System.DurableFrameE2ETest do
   alias Flezha.State.Frame
   alias Flezha.Service.RelayManager
   alias FlezhaTest.Helper.RelayTestHelper
-  alias Flezha.State.Paths
-  alias Flezha.State.RecordFrame
+  alias Flezha.State.CellLog
   alias Flezha.State.Restore
   alias Flezha.State.TestHelpers
   alias FlezhaTest.Helper.NodeTestHelper
@@ -64,25 +65,26 @@ defmodule FlezhaTest.System.DurableFrameE2ETest do
 
   @tag timeout: 300_000
   test "the frame a runner writes is the frame every reader folds" do
-    {cell_id, path} = drive_a_wal(10)
+    cell_id = drive_cell(10)
 
-    # Row: clean. The byte walk and the device walk over the SAME file, which is
-    # the substitutability the seam exists to make testable.
-    bytes = File.read!(path)
+    # Row: clean. The byte walk over the Cell's records and the log's own fold
+    # over the same Cell, which is the substitutability the seam exists to make
+    # testable.
+    bytes = TestHelpers.records!(cell_id)
 
     assert {:ok, from_bytes} =
-             Frame.fold_bytes(bytes, {:log, path}, [], &collect/2)
+             Frame.fold_bytes(bytes, {:payload, inspect(cell_id)}, [], &collect/2)
 
-    assert {:ok, from_device} =
-             RecordFrame.fold_path(path, [], fn {seq, header, body}, acc ->
+    assert {:ok, from_log} =
+             CellLog.fold(cell_id, [], fn {seq, header, body}, acc ->
                {:cont, [{seq, header, body} | acc]}
              end)
 
     assert from_bytes != [], "the runner wrote no records"
-    assert Enum.reverse(from_bytes) == Enum.reverse(from_device)
+    assert Enum.reverse(from_bytes) == Enum.reverse(from_log)
 
     seqs = from_bytes |> Enum.map(&elem(&1, 0)) |> Enum.reverse()
-    assert seqs == Enum.sort(seqs), "the records are not in seq order on disk"
+    assert seqs == Enum.sort(seqs), "the records are not in seq order in the log"
     assert seqs == Enum.uniq(seqs), "a seq was written twice"
 
     # The record-before-output rule: `flz.seq` is the causal link, so the
@@ -90,8 +92,8 @@ defmodule FlezhaTest.System.DurableFrameE2ETest do
     # (`pin-change-before-output-ordering`).
     assert hd(seqs) == 0, "the first durable record is not seq 0"
 
-    # Every header on disk decodes through the one header decoder, and every one
-    # of them names an allocated language.
+    # Every header in the log decodes through the one header decoder, and every
+    # one of them names an allocated language.
     for {_seq, header, _body} <- from_bytes do
       assert {:ok, decoded} = Frame.decode_header(header)
       assert Frame.sdk_lang_name(decoded.sdk_lang) != "unallocated"
@@ -103,34 +105,25 @@ defmodule FlezhaTest.System.DurableFrameE2ETest do
   end
 
   @tag timeout: 300_000
-  test "a torn tail is repaired and a corrupt record is refused, with the file left on disk" do
-    {cell_id, path} = drive_a_wal(10)
+  test "a corrupt record is refused, with its bytes left in the log" do
+    cell_id = drive_cell(10)
 
-    # Read the live file first, then stop: the writer holds the handle, so the
-    # bytes are taken while they are being appended and trimmed to the last
-    # whole record. Everything after this point is the test's own file.
-    whole = complete_prefix(File.read!(path))
+    {:ok, records} =
+      CellLog.fold(cell_id, [], fn {seq, header, body}, acc ->
+        {:cont, [Frame.encode_record(seq, header, body) | acc]}
+      end)
+
+    assert length(records) >= 4, "the drill needs several records to corrupt a middle one"
+
+    # The stop deletes the Cell's state; everything after it is the test's own.
     :ok = RelayManager.stop_all_relays(@namespace)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, whole)
+    TestHelpers.put_records(cell_id, records |> Enum.reverse() |> IO.iodata_to_binary())
 
-    offsets = TestHelpers.record_offsets(path)
-    assert length(offsets) >= 4, "the drill needs several records to corrupt a middle one"
-
-    # Row: torn tail. Half a record appended is the append protocol's own crash;
-    # the records before it are complete and must survive.
-    File.write!(path, whole <> binary_part(whole, 0, 20))
-
-    assert {:ok, repaired} = Restore.payload(cell_id, :latest)
-    assert byte_size(repaired.change_log_bytes) == byte_size(whole)
-
-    # Row: corrupt record. One flipped bit in a MIDDLE record's body: the
-    # framing still locates every record after it, so the log cannot be passed
-    # off as one that ended there.
-    File.write!(path, whole)
-    mid = Enum.at(offsets, div(length(offsets), 2))
-    :ok = TestHelpers.corrupt_record_body(path, mid)
-    size_before = byte_size(File.read!(path))
+    # One flipped bit in a MIDDLE record's body: the framing still locates every
+    # record after it, so the Cell cannot be passed off as one that ended there.
+    middle = Enum.at(Enum.reverse(records), div(length(records), 2))
+    TestHelpers.corrupt_logged(cell_id, middle)
+    tail = CellLog.tail(cell_id)
 
     Telemetry.capture([:flezha, :state, :record_frame, :refused],
       as: :refused
@@ -140,35 +133,22 @@ defmodule FlezhaTest.System.DurableFrameE2ETest do
       capture_log(fn ->
         assert {:error, reason} = Restore.payload(cell_id, :latest)
         assert reason =~ "durable record refused (crc_mismatch)"
-        assert reason =~ path
+        assert reason =~ inspect(cell_id)
       end)
 
     assert log =~ ~r/record_frame_refused .*reason=crc_mismatch/
-    assert_receive {:refused, %{count: 1}, %{reason: :crc_mismatch, path: ^path}}, 5_000
+    assert_receive {:refused, %{count: 1}, %{reason: :crc_mismatch}}, 5_000
 
     # The bytes are still there: a refusal leaves the log alone, which is the
     # whole difference between refusing and repairing.
-    assert byte_size(File.read!(path)) == size_before
+    assert CellLog.tail(cell_id) == tail
   end
 
   defp collect({seq, header, body, _raw}, acc), do: {:cont, [{seq, header, body} | acc]}
 
-  # The whole records in `bytes`: a file read while its writer appends can end
-  # mid-record, and the drill's corruption rows need a log that is intact
-  # before they damage it.
-  defp complete_prefix(bytes) do
-    {:ok, consumed} =
-      Frame.fold_bytes(bytes, {:log, "live_wal"}, 0, fn {_s, _h, _b, raw}, n ->
-        {:cont, n + byte_size(raw)}
-      end)
-
-    binary_part(bytes, 0, consumed)
-  end
-
   # Boot a runner, register a changeful relay, push `n` inputs and wait for
-  # its WAL to hold all `n` records, so no reader races the writer's appends.
-  # Answers the Cell and its WAL path.
-  defp drive_a_wal(n) do
+  # its Cell to hold all `n` records, so no reader races the writer's appends.
+  defp drive_cell(n) do
     {port, ce_id} = NodeTestHelper.start_runner_port(@namespace)
     on_exit(fn -> NodeTestHelper.ensure_port_dead(port) end)
 
@@ -190,14 +170,12 @@ defmodule FlezhaTest.System.DurableFrameE2ETest do
       })
     end
 
-    path = Paths.wal_path(cell_id)
-
     assert NodeTestHelper.wait_until(
-             fn -> match?({:ok, seqs} when length(seqs) == n, TestHelpers.record_seqs(path)) end,
+             fn -> length(TestHelpers.cell_seqs(cell_id)) == n end,
              10_000
            ),
-           "the WAL never held all #{n} records"
+           "the Cell never held all #{n} records"
 
-    {cell_id, path}
+    cell_id
   end
 end

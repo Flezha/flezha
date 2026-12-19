@@ -24,7 +24,7 @@ defmodule Flezha.State.TaskJournal do
   """
 
   alias Flezha.Relay.ClassRegistry
-  alias Flezha.State.{InputLog, Paths, PersistenceResolver, RecordLog, Supervisor, WalWriter}
+  alias Flezha.State.{CellLog, InputLog, Paths, PersistenceResolver, RecordLog, Supervisor, WalWriter}
   alias Flezha.State.TaskJournal.{Codec, Records}
 
   @type_task_committed Codec.type_code(:task_committed)
@@ -284,16 +284,18 @@ defmodule Flezha.State.TaskJournal do
   def cut(instance_id, opts \\ []) when is_binary(instance_id) do
     seal? = Keyword.get(opts, :seal, false)
 
+    journal = Paths.journal_id(instance_id)
+
+    # A cut per turn would add a control entry per turn; the journal waits for
+    # enough bytes to make one worth it.
     with true <- seal? or ClassRegistry.compensable_tasks(instance_id) == [],
+         true <- seal? or CellLog.bytes(journal) >= PersistenceResolver.record_log_cut_after_bytes(),
          raw = raw(instance_id),
          floor when is_integer(floor) and floor > 0 <- cut_floor(raw),
-         {:ok, writer} <- Supervisor.find_or_start(Paths.journal_id(instance_id)) do
-      if seal? do
-        WalWriter.truncate_up_to(writer, floor - 1)
-      else
-        min_bytes = PersistenceResolver.record_log_cut_after_bytes()
-        WalWriter.truncate_up_to_async(writer, floor - 1, min_bytes: min_bytes)
-      end
+         {:ok, writer} <- Supervisor.find_or_start(journal) do
+      if seal?,
+        do: WalWriter.truncate_up_to(writer, floor - 1),
+        else: WalWriter.truncate_up_to_async(writer, floor - 1)
     end
 
     :ok
@@ -332,13 +334,12 @@ defmodule Flezha.State.TaskJournal do
 
   @doc """
   Decode every complete entry, in append order. `{:ok, []}` when the
-  instance has no journal. Reads the file directly (no writer needed);
-  stops at the first invalid record, mirroring the WAL torn-tail contract.
+  instance has no journal. Reads the log directly (no writer needed).
   """
   @spec read(binary()) :: {:ok, [entry()]}
   def read(instance_id) when is_binary(instance_id) do
     entries =
-      RecordLog.read(Paths.journal_path(instance_id), fn seq, <<epoch::32-big, _::96>>, body ->
+      RecordLog.read(Paths.journal_id(instance_id), fn seq, <<epoch::32-big, _::96>>, body ->
         Codec.decode_entry(seq, body, epoch)
       end)
 

@@ -475,7 +475,7 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
           TestHelpers.append_wal(k2_id, 4..5, "peer")
           GenServer.cast(peer, {:adopt, ctx.class})
           assert :ok = GenServer.call(peer, :sweep_now)
-          File.read!(Paths.wal_path(k2_id))
+          TestHelpers.records!(k2_id)
         end)
 
       :ok = Shipper.sweep_now()
@@ -485,7 +485,7 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
 
       # The relay comes back through the bind: the newer copy, then the lineage.
       assert :ok = Adoption.adopt_newest(ctx.class, :backend)
-      assert File.read!(Paths.wal_path(k2_id)) == newer
+      assert TestHelpers.records!(k2_id) == newer
       Shipper.adopt(ctx.class)
       assert :ok = Shipper.ship_now(k2)
       assert %{owner: owner, claim: 2} = shipped = Stub.stored_manifest(k2)
@@ -558,13 +558,13 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
           GenServer.cast(peer, {:adopt, ctx.class})
           assert :ok = GenServer.call(peer, {:ship_now, ref})
           _ = :sys.get_state(peer)
-          File.read!(Paths.wal_path(ctx.cell_id))
+          TestHelpers.records!(ctx.cell_id)
         end)
 
       assert %{owner: @peer_writer} = Stub.stored_manifest(ref)
 
       assert :ok = Adoption.adopt_newest(ctx.class, :backend)
-      assert File.read!(Paths.wal_path(ctx.cell_id)) == continued
+      assert TestHelpers.records!(ctx.cell_id) == continued
     end
 
     # fails when: an adoption that lands after the relay's release still lets
@@ -647,7 +647,7 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
       continued = peer_takes_turns(ctx, 4..7, peer)
       TestHelpers.wipe_cell(ctx.cell_id)
       assert :ok = DurabilityTier.hydrate_relay(ctx.class)
-      assert File.read!(Paths.wal_path(ctx.cell_id)) == continued
+      assert TestHelpers.records!(ctx.cell_id) == continued
     end
 
     # fails when: an owner whose lineage the entry does not know ships onto
@@ -657,7 +657,7 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
       FlezhaTest.Case.install([:state_tree])
       peer_takes_turns(ctx, 0..2)
       write_through_writer(ctx.cell_id, 0..5)
-      local = File.read!(Paths.wal_path(ctx.cell_id))
+      local = TestHelpers.records!(ctx.cell_id)
       {:ok, _} = start_supervised(Shipper)
       Shipper.adopt(ctx.class)
       :ok = Shipper.sweep_now()
@@ -666,7 +666,7 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
 
       TestHelpers.wipe_cell(ctx.cell_id)
       assert :ok = DurabilityTier.hydrate_relay(ctx.class)
-      assert File.read!(Paths.wal_path(ctx.cell_id)) == local
+      assert TestHelpers.records!(ctx.cell_id) == local
     end
 
     # fails when: a relay stopped here is released before its last ships land,
@@ -723,7 +723,7 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
 
       assert :ok = Adoption.adopt_newest(ctx.class, :backend)
 
-      assert File.read!(Paths.wal_path(ctx.cell_id)) == newer
+      assert TestHelpers.records!(ctx.cell_id) == newer
       assert File.read!(sidecar) == "flow", "a class-level sidecar is not part of the copy"
       refute File.exists?(Paths.aside_path(ctx.class, :set_aside))
     end
@@ -733,23 +733,23 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
       {:ok, _} = start_supervised(Shipper)
       :ok = Shipper.sweep_now()
       TestHelpers.append_wal(ctx.cell_id, 4..7)
-      local = File.read!(Paths.wal_path(ctx.cell_id))
+      local = TestHelpers.records!(ctx.cell_id)
 
       assert :ok = Adoption.adopt_newest(ctx.class, :backend)
-      assert File.read!(Paths.wal_path(ctx.cell_id)) == local
+      assert TestHelpers.records!(ctx.cell_id) == local
     end
 
     # fails when: a controller's own shipped cut reads as nothing to adopt, so
     # a controller that lost its disk binds the relay empty.
     test "a controller that lost its disk adopts its own shipped cut", ctx do
       TestHelpers.write_wal(ctx.cell_id, 0..3)
-      shipped = File.read!(Paths.wal_path(ctx.cell_id))
+      shipped = TestHelpers.records!(ctx.cell_id)
       {:ok, _} = start_supervised(Shipper)
       :ok = Shipper.sweep_now()
-      File.rm_rf!(Paths.class_dir(ctx.class))
+      TestHelpers.lose_class(ctx.class)
 
       assert :ok = Adoption.adopt_newest(ctx.class, :backend)
-      assert File.read!(Paths.wal_path(ctx.cell_id)) == shipped
+      assert TestHelpers.records!(ctx.cell_id) == shipped
     end
 
     # fails when: re-landing this controller's own cut marks it landed, so the
@@ -764,7 +764,7 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
       assert %{id: id} = Ref.lineage(ref)
 
       for seqs <- [2..3, 4..5] do
-        File.rm_rf!(Paths.class_dir(ctx.class))
+        TestHelpers.lose_class(ctx.class)
         assert :ok = Adoption.adopt_newest(ctx.class, :backend)
         write_through_writer(ctx.cell_id, seqs)
         :ok = Shipper.sweep_now()
@@ -781,27 +781,25 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
       ref = {:cell, ctx.cell_id}
       FlezhaTest.Case.install([:state_tree])
       shipped = peer_takes_turns(ctx, 0..3)
-      File.mkdir_p!(Path.dirname(Paths.wal_path(ctx.cell_id)))
-      File.write!(Paths.wal_path(ctx.cell_id), shipped)
+      TestHelpers.put_records(ctx.cell_id, shipped)
       assert Ref.lineage(ref) == nil
 
       assert :ok = Adoption.adopt_newest(ctx.class, :backend)
       assert %{lineage: %{id: id}} = Stub.stored_manifest(ref)
       assert %{id: ^id, landed: true, epoch: 0} = Lineage.read(ctx.cell_id).record
-      assert File.read!(Paths.wal_path(ctx.cell_id)) == shipped
+      assert TestHelpers.records!(ctx.cell_id) == shipped
     end
 
     # fails when: a Cell this controller shipped and lost since stays absent
     # while the class holds other references, so the bind starts it empty and
     # its first ship prunes the shipped cut away (`Manifest.prune_above/2`).
     test "a Cell lost here comes back from this controller's own cut", ctx do
-      ref = {:cell, ctx.cell_id}
       TestHelpers.write_wal(ctx.cell_id, 0..3)
-      shipped = File.read!(Paths.wal_path(ctx.cell_id))
+      shipped = TestHelpers.records!(ctx.cell_id)
       TestHelpers.write_wal({ctx.class, "task", "k2"}, 0..1)
       {:ok, _} = start_supervised(Shipper)
       :ok = Shipper.sweep_now()
-      Enum.each(Ref.files(ref), &File.rm/1)
+      TestHelpers.wipe_cell(ctx.cell_id)
       relay = %Flezha.Relay.Builder{id: ctx.class, factory_id: "f"}
 
       Replay.adopt_unlanded_state(
@@ -810,7 +808,7 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
         self()
       )
 
-      assert File.read!(Paths.wal_path(ctx.cell_id)) == shipped
+      assert TestHelpers.records!(ctx.cell_id) == shipped
     end
 
     # fails when: a Cell created here inside the last ship interval, which no
@@ -820,12 +818,12 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
       newer = ship_stale_here_newer_on_peer(ctx, ref)
       unshipped = {ctx.class, "task", "unshipped"}
       TestHelpers.write_wal(unshipped, 0..1, "local")
-      local = File.read!(Paths.wal_path(unshipped))
+      local = TestHelpers.records!(unshipped)
 
       assert :ok = Adoption.adopt_newest(ctx.class, :backend)
 
-      assert File.read!(Paths.wal_path(ctx.cell_id)) == newer
-      assert File.read!(Paths.wal_path(unshipped)) == local
+      assert TestHelpers.records!(ctx.cell_id) == newer
+      assert TestHelpers.records!(unshipped) == local
     end
 
     # fails when: the stale copy is removed before the newer one has landed, so
@@ -833,7 +831,7 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
     test "a newer lineage that cannot be read leaves the stale copy in place", ctx do
       ref = {:cell, ctx.cell_id}
       ship_stale_here_newer_on_peer(ctx, ref)
-      stale = File.read!(Paths.wal_path(ctx.cell_id))
+      stale = TestHelpers.records!(ctx.cell_id)
       Stub.delete(newest_range_blob(ref), [])
       on_exit(NodeTestHelper.override_log_level(:warning))
 
@@ -841,7 +839,7 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
 
       assert log =~ "which the backend does not hold"
       assert log =~ "did not land whole; the local copy stays"
-      assert File.read!(Paths.wal_path(ctx.cell_id)) == stale
+      assert TestHelpers.records!(ctx.cell_id) == stale
       refute File.exists?(Paths.aside_path(ctx.class, :set_aside))
     end
 
@@ -856,7 +854,7 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
 
       log = capture_log(fn -> assert :not_landed = Adoption.adopt_newest(ctx.class, :backend) end)
 
-      refute File.exists?(Paths.wal_path(ctx.cell_id))
+      refute Flezha.State.CellLog.any?(ctx.cell_id)
       refute File.exists?(Paths.class_dir(ctx.class))
       refute File.exists?(Paths.aside_path(ctx.class, :set_aside))
       assert log =~ "which the backend does not hold"
@@ -874,12 +872,12 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
 
       capture_log(fn ->
         Adoption.adopt_newest(ctx.class, :backend)
-        refute File.exists?(Paths.wal_path(ctx.cell_id))
+        refute Flezha.State.CellLog.any?(ctx.cell_id)
 
         assert Replay.resume_cell_count(ctx.class) == 0
       end)
 
-      refute File.exists?(Paths.wal_path(ctx.cell_id)),
+      refute Flezha.State.CellLog.any?(ctx.cell_id),
              "the readable Cell of a lineage that did not hydrate whole was hydrated"
     end
 
@@ -1001,13 +999,13 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
     peer = peer || start_peer_node(ctx.peer_base)
 
     with_root(ctx.peer_base, fn ->
-      unless File.exists?(Paths.wal_path(ctx.cell_id)),
+      unless Flezha.State.CellLog.any?(ctx.cell_id),
         do: assert(:ok = DurabilityTier.hydrate_relay(ctx.class))
 
       write_through_writer(ctx.cell_id, seqs, "peer")
       GenServer.cast(peer, {:adopt, ctx.class})
       assert :ok = GenServer.call(peer, :sweep_now)
-      File.read!(Paths.wal_path(ctx.cell_id))
+      TestHelpers.records!(ctx.cell_id)
     end)
   end
 
@@ -1028,7 +1026,7 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
       # The adopt also queued a ship; it must run while the peer's root is in
       # place, or it ships this node's stale files as the peer's lineage.
       _ = :sys.get_state(peer)
-      File.read!(Paths.wal_path(ctx.cell_id))
+      TestHelpers.records!(ctx.cell_id)
     end)
   end
 

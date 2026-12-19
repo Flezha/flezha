@@ -7,11 +7,11 @@ defmodule Flezha.State.WalWriterTest do
   import FlezhaTest.Helper.NodeTestHelper, only: [wait_until: 2]
 
   alias Flezha.State.Frame
-  alias FlezhaTest.Helper.NodeTestHelper
 
   import ExUnit.CaptureLog
 
-  alias Flezha.State.{Lineage, Metrics, Paths, RecordFrame, SeqIndex, Supervisor, TestHelpers}
+  alias Flezha.State.{CellLog, Lineage, Metrics, Paths, RecordFrame, SeqIndex, Supervisor}
+  alias Flezha.State.TestHelpers
   alias Flezha.State.WriterRegistry
   alias Flezha.State.WalWriter
   alias Flezha.State.WalWriter.State, as: WriterState
@@ -74,25 +74,15 @@ defmodule Flezha.State.WalWriterTest do
     end
 
     test "a reader with no channel for a refusal raises instead of reading short",
-         %{base: base} do
-      path = Path.join(base, "no_channel.bin")
+         %{cell_id: cell_id} do
       header = TestHelpers.stub_header()
-
-      File.write!(
-        path,
-        Frame.encode_record(0, header, "a") <>
-          Frame.encode_record(1, header, "b") <>
-          Frame.encode_record(2, header, "c")
-      )
-
-      # The middle record: a corrupt LAST record is the torn tail the fold is
-      # allowed to stop at, and would not raise.
-      [_first, second, _third] = TestHelpers.record_offsets(path)
-      TestHelpers.corrupt_record_body(path, second)
+      frames = for {seq, body} <- [{0, "a"}, {1, "b"}, {2, "c"}], do: Frame.encode_record(seq, header, body)
+      TestHelpers.put_records(cell_id, IO.iodata_to_binary(frames))
+      TestHelpers.corrupt_logged(cell_id, Enum.at(frames, 1))
 
       capture_log(fn ->
         assert_raise RuntimeError, ~r/durable record refused \(crc_mismatch\)/, fn ->
-          RecordFrame.fold_path!(path, [], fn {seq, _h, _b}, acc -> {:cont, [seq | acc]} end)
+          CellLog.fold!(cell_id, [], fn {seq, _h, _b}, acc -> {:cont, [seq | acc]} end)
         end
       end)
     end
@@ -258,59 +248,26 @@ defmodule Flezha.State.WalWriterTest do
       assert WalWriter.last_persisted_seq(srv2) == 2
     end
 
-    test "a corrupt record mid-WAL is refused, and the records after it stay on disk",
+    test "a leftover WAL with a corrupt record mid-file refuses the writer and stays",
          %{cell_id: pid} do
-      {:ok, _} = Supervisor.find_or_start(pid)
-      {:ok, srv} = Supervisor.lookup(pid) |> ok!()
       header = TestHelpers.stub_header()
-      for n <- 0..3, do: :ok = WalWriter.append(srv, n, header, "x" <> Integer.to_string(n))
-      TestHelpers.close_and_await(srv, pid)
-
-      path = Paths.wal_path(pid)
-      # The third record: the last seq that verifies before it is 1, which is
-      # what a scan that stopped there would have reported as the WAL's seq.
-      [_zero, _one, corrupt, after_corrupt] = TestHelpers.record_offsets(path)
-      size = RecordFrame.file_size(path)
+      path = write_legacy_wal(pid, header)
+      [_zero, _one, corrupt, _after_corrupt] = TestHelpers.record_offsets(path)
       TestHelpers.corrupt_record_body(path, corrupt)
+      bytes = File.read!(path)
 
-      # A value no scan produces: it survives only if the refused open reported
-      # no seq at all. The size assertion below is on the same counters ref, so
-      # it is the proof this one is reading the ref the writer writes.
       metrics = Metrics.for_cell(pid)
       Metrics.put(metrics, :wal_seq, -1)
 
-      handler =
-        :telemetry_test.attach_event_handlers(self(), [
-          [:flezha, :state, :record_frame, :refused]
-        ])
+      capture_log(fn ->
+        {:ok, srv} = Supervisor.find_or_start(pid)
 
-      log =
-        capture_log(fn ->
-          {:ok, _} = Supervisor.find_or_start(pid)
-          {:ok, srv2} = Supervisor.lookup(pid) |> ok!()
+        # The writer is alive and refusing, not restarting into the same file.
+        assert Process.alive?(srv)
+        assert {:error, {:crc_mismatch, 1, ^corrupt}} = WalWriter.append(srv, 4, header, "x4")
+      end)
 
-          # The writer is alive and refusing, not restarting into the same file.
-          assert Process.alive?(srv2)
-
-          assert {:error, {:crc_mismatch, 1, ^corrupt}} =
-                   WalWriter.append(srv2, 4, header, "x4")
-        end)
-
-      assert_receive {[:flezha, :state, :record_frame, :refused], ^handler, %{count: 1},
-                      %{path: ^path, reason: :crc_mismatch, last_seq: 1, offset: ^corrupt}}
-
-      :telemetry.detach(handler)
-
-      assert log =~ ~r/record_frame_refused .*reason=crc_mismatch/
-      assert log =~ path
-
-      # Not one byte gone, and the record after the corrupt one still decodes.
-      assert RecordFrame.file_size(path) == size
-      {:ok, dev} = :file.open(path, [:raw, :read, :binary])
-      assert {:ok, 3, ^header, "x3", _} = RecordFrame.decode_record(dev, after_corrupt)
-      :file.close(dev)
-
-      assert Metrics.get(metrics, :wal_size_bytes) == size
+      assert File.read!(path) == bytes
       assert Metrics.get(metrics, :wal_seq) == -1
     end
 
@@ -319,18 +276,14 @@ defmodule Flezha.State.WalWriterTest do
     # the Cell loses its epoch and folded offset (epoch 0 written).
     test "a refused writer's close leaves the dedup and lineage files byte-identical",
          %{cell_id: pid} do
-      {:ok, _} = Supervisor.find_or_start(pid)
-      {:ok, srv} = Supervisor.lookup(pid) |> ok!()
       header = TestHelpers.stub_header()
-      for n <- 0..3, do: :ok = WalWriter.append(srv, n, header, "x" <> Integer.to_string(n))
-      TestHelpers.close_and_await(srv, pid)
+      path = write_legacy_wal(pid, header)
 
       progress = %{last_persisted_seq: 3, outbox_flushed_seq: 2, epoch: 5, folded_offset: 9}
       :ok = Lineage.put_dedup(pid, progress)
       dedup = File.read!(Paths.outbox_dedup_path(pid))
       lineage = File.read(Paths.lineage_path(pid))
 
-      path = Paths.wal_path(pid)
       [_zero, _one, corrupt, _after_corrupt] = TestHelpers.record_offsets(path)
       TestHelpers.corrupt_record_body(path, corrupt)
 
@@ -361,17 +314,17 @@ defmodule Flezha.State.WalWriterTest do
       assert_receive {:holding, holder}
       {:ok, srv} = Supervisor.find_or_start(pid)
       assert wait_until(fn -> awaiting_files?(srv) end, 2_000)
-      refute File.exists?(Paths.wal_path(pid))
+      assert :sys.get_state(srv, 0) |> catch_exit() |> elem(0) == :timeout
 
       send(holder, :release)
-      _ = :sys.get_state(srv)
-      assert File.exists?(Paths.wal_path(pid))
+      assert %WriterState{stripe: stripe} = :sys.get_state(srv)
+      assert is_integer(stripe)
       TestHelpers.close_and_await(srv, pid)
     end
 
     # fails when: a booting writer does not wait for the Cell's file lock, so it
     # answers an append while a cut still holds the Cell's files.
-    test "an append waits for a killed lock holder to exit, then lands in the WAL",
+    test "an append waits for a killed lock holder to exit, then lands in the log",
          %{cell_id: pid} do
       test_pid = self()
 
@@ -393,129 +346,10 @@ defmodule Flezha.State.WalWriterTest do
       Process.exit(holder, :kill)
       assert :ok = Task.await(append)
 
-      seqs = RecordFrame.fold_path!(Paths.wal_path(pid), [], &{:cont, [elem(&1, 0) | &2]})
-      assert seqs == [0]
+      assert {:ok, [0]} = CellLog.fold(pid, [], &{:cont, [elem(&1, 0) | &2]})
       TestHelpers.close_and_await(srv, pid)
     end
 
-    test "a rewind refuses rather than cutting at a corrupt record below its boundary",
-         %{cell_id: pid} do
-      {:ok, srv} = Supervisor.find_or_start(pid)
-      header = TestHelpers.stub_header()
-      for n <- 0..5, do: :ok = WalWriter.append(srv, n, header, "x" <> Integer.to_string(n))
-
-      path = Paths.wal_path(pid)
-      [_first, second | _] = TestHelpers.record_offsets(path)
-      size = RecordFrame.file_size(path)
-
-      # The bit flips under a live writer, below the seq the rewind cuts at:
-      # `cut_above/4` keeps `[0, bound)`, so a boundary taken at the corrupt
-      # record would delete the valid records between it and seq 3.
-      TestHelpers.corrupt_record_body(path, second)
-
-      assert capture_log(fn ->
-               assert {:error, {:crc_mismatch, 0, ^second}} = WalWriter.rewind_to(srv, 3, 1)
-             end) =~ "[flezha_state] record_frame_refused"
-
-      assert RecordFrame.file_size(path) == size
-    end
-
-    test "a prefix cut refuses rather than cutting past a corrupt record",
-         %{cell_id: pid} do
-      {:ok, srv} = Supervisor.find_or_start(pid)
-      header = TestHelpers.stub_header()
-      for n <- 0..5, do: :ok = WalWriter.append(srv, n, header, "x" <> Integer.to_string(n))
-
-      path = Paths.wal_path(pid)
-      [_first, second | _] = TestHelpers.record_offsets(path)
-      size = RecordFrame.file_size(path)
-      TestHelpers.corrupt_record_body(path, second)
-
-      # `cut_below/5`'s `@spec` has always promised an error its caller never
-      # matched; a refused boundary is the second way it answers one.
-      assert capture_log(fn ->
-               assert {:error, {:crc_mismatch, 0, ^second}} = WalWriter.truncate_up_to(srv, 3)
-             end) =~ "[flezha_state] record_frame_refused"
-
-      assert RecordFrame.file_size(path) == size
-
-      # The refusal stopped the writer serving, so the next append is refused
-      # without walking the file again.
-      assert {:error, {:crc_mismatch, 0, ^second}} = WalWriter.append(srv, 6, header, "x6")
-    end
-
-    test "a cut whose file went away answers the error its @spec always promised",
-         %{cell_id: pid} do
-      {:ok, srv} = Supervisor.find_or_start(pid)
-      header = TestHelpers.stub_header()
-      for n <- 0..5, do: :ok = WalWriter.append(srv, n, header, "x" <> Integer.to_string(n))
-
-      # A cut queued behind its directory's removal: `cut_below/5` has always
-      # documented this answer and its caller matched only `{:ok, …}`/`:none`.
-      File.rm!(Paths.wal_path(pid))
-
-      assert {:error, :enoent} = WalWriter.truncate_up_to(srv, 3)
-
-      # A missing file is not a refused record: the writer keeps serving.
-      assert :ok = WalWriter.append(srv, 6, header, "x6")
-    end
-
-    test "a repaired torn tail is reported with the byte count it discarded",
-         %{cell_id: pid} do
-      {:ok, _} = Supervisor.find_or_start(pid)
-      {:ok, srv} = Supervisor.lookup(pid) |> ok!()
-      header = TestHelpers.stub_header()
-      :ok = WalWriter.append(srv, 0, header, "a")
-      TestHelpers.close_and_await(srv, pid)
-
-      path = Paths.wal_path(pid)
-      kept = RecordFrame.file_size(path)
-      File.write!(path, <<0xFF, 0xFF, 0xFF, 0xFF, 0xFF>>, [:append])
-
-      handler =
-        :telemetry_test.attach_event_handlers(self(), [
-          [:flezha, :state, :record_frame, :repaired]
-        ])
-
-      # A repair is a warning, and the suite's primary logger level is `:error`.
-      restore_level = NodeTestHelper.override_log_level(:warning)
-      on_exit(restore_level)
-
-      log =
-        capture_log(fn ->
-          {:ok, srv2} = Supervisor.find_or_start(pid)
-          assert WalWriter.last_persisted_seq(srv2) == 0
-        end)
-
-      assert_receive {[:flezha, :state, :record_frame, :repaired], ^handler, %{bytes: 5},
-                      %{path: ^path, reason: :short_read, last_seq: 0, offset: ^kept}}
-
-      :telemetry.detach(handler)
-      assert log =~ ~r/record_frame_repaired .*reason=short_read.* bytes=5/
-      assert RecordFrame.file_size(path) == kept
-    end
-
-    test "truncates partial-write tail past last valid record", %{cell_id: pid} do
-      {:ok, _} = Supervisor.find_or_start(pid)
-      {:ok, srv} = Supervisor.lookup(pid) |> ok!()
-      header = TestHelpers.stub_header()
-      :ok = WalWriter.append(srv, 0, header, "a")
-      :ok = WalWriter.append(srv, 1, header, "bb")
-      TestHelpers.close_and_await(srv, pid)
-
-      # Append 5 garbage bytes that look like a partial record.
-      File.write!(Paths.wal_path(pid), <<0xFF, 0xFF, 0xFF, 0xFF, 0xFF>>, [:append])
-
-      {:ok, _} = Supervisor.find_or_start(pid)
-      {:ok, srv2} = Supervisor.lookup(pid) |> ok!()
-      assert WalWriter.last_persisted_seq(srv2) == 1
-
-      # File should be truncated back to the end of the last valid record.
-      {:ok, info} = :file.read_file_info(Paths.wal_path(pid))
-      r1 = Frame.encode_record(0, header, "a")
-      r2 = Frame.encode_record(1, header, "bb")
-      assert elem(info, 1) == byte_size(r1) + byte_size(r2)
-    end
   end
 
   describe "truncate_up_to" do
@@ -528,22 +362,17 @@ defmodule Flezha.State.WalWriterTest do
 
       :ok = WalWriter.truncate_up_to(srv, 3)
 
-      # File now contains records 4 and 5 only.
-      {:ok, dev} = :file.open(Paths.wal_path(pid), [:raw, :read, :binary])
-      assert {:ok, 4, _, "x4", c1} = RecordFrame.decode_record(dev, 0)
-      assert {:ok, 5, _, "x5", _} = RecordFrame.decode_record(dev, c1)
-      :file.close(dev)
+      # The log now holds records 4 and 5 only.
+      assert {:ok, [{4, "x4"}, {5, "x5"}]} =
+               CellLog.fold(pid, [], fn {seq, _h, body}, acc -> {:cont, acc ++ [{seq, body}]} end)
     end
 
     # fails when: an index whose positions drifted from the file makes a
     # compaction cut mid-record, and the Cell's next restore is refused.
-    test "a stale index never cuts mid-record", %{cell_id: pid} do
-      {:ok, srv} = Supervisor.find_or_start(pid)
-      header = TestHelpers.stub_header()
-      for n <- 0..299, do: :ok = WalWriter.append(srv, n, header, "x" <> Integer.to_string(n))
-      TestHelpers.close_and_await(srv, pid)
+    test "a stale index never cuts mid-record", %{base: base} do
+      path = Path.join(base, "stale_index.log")
+      File.write!(path, TestHelpers.wal_records(0..299))
 
-      path = Paths.wal_path(pid)
       offsets = TestHelpers.record_offsets(path)
       ends = tl(offsets) ++ [RecordFrame.file_size(path)]
 
@@ -568,7 +397,7 @@ defmodule Flezha.State.WalWriterTest do
     test "init/1 returns instantly with the disk scan deferred to handle_continue",
          %{cell_id: pid} do
       # Run in a child so init's `trap_exit` flag doesn't leak onto the test process.
-      assert {:ok, %WriterState{file_handle: nil}, {:continue, :open}} =
+      assert {:ok, %WriterState{stripe: nil}, {:continue, :open}} =
                Task.async(fn -> WalWriter.init(pid) end) |> Task.await()
     end
 
@@ -576,12 +405,9 @@ defmodule Flezha.State.WalWriterTest do
          %{cell_id: pid} do
       header = TestHelpers.stub_header()
 
-      # Pre-seed a WAL up to seq 2 so the deferred scan has records to recover.
-      wal_path = Paths.wal_path(pid)
-      File.mkdir_p!(Path.dirname(wal_path))
-
-      File.write!(
-        wal_path,
+      # Pre-seed records up to seq 2 so the deferred open has records to recover.
+      TestHelpers.put_records(
+        pid,
         Frame.encode_record(0, header, "a") <>
           Frame.encode_record(1, header, "b") <>
           Frame.encode_record(2, header, "c")
@@ -595,7 +421,7 @@ defmodule Flezha.State.WalWriterTest do
       # scan recovered seq 2 and the queued append advanced it to 3 with no loss.
       assert WalWriter.last_persisted_seq(srv) == 3
 
-      # And it is durable: a fresh writer recovers seq 3 from the WAL on disk.
+      # And it is durable: a fresh writer recovers seq 3 from the log.
       TestHelpers.close_and_await(srv, pid)
       File.rm(Paths.outbox_dedup_path(pid))
       {:ok, srv2} = Supervisor.find_or_start(pid)
@@ -686,27 +512,6 @@ defmodule Flezha.State.WalWriterTest do
 
       assert Enum.sort(collect(reqids)) == for(i <- 0..9, do: {i, {:ok, i}})
       assert Metrics.get(Metrics.for_cell(id), :fsync_total) == before + 1
-    end
-
-    test "a prefix cut answers the appends it made durable", %{cell_id: id} do
-      {:ok, srv} = Supervisor.find_or_start(id)
-      header = TestHelpers.stub_header()
-
-      TestHelpers.in_one_window(fn ->
-        reqids =
-          WalWriter.append_next_async(
-            srv,
-            header,
-            "a",
-            [sync: :batched],
-            :gen_server.reqids_new(),
-            :a
-          )
-
-        assert :timeout = :gen_server.wait_response(reqids, 20, true)
-        :ok = WalWriter.truncate_up_to(srv, 0)
-        assert {{:reply, {:ok, 0}}, :a, _} = :gen_server.wait_response(reqids, 1_000, true)
-      end)
     end
 
     test "a clean close answers the appends it holds", %{cell_id: id} do
@@ -806,8 +611,29 @@ defmodule Flezha.State.WalWriterTest do
     match?({:current_function, {_, :await_files, 1}}, Process.info(srv, :current_function))
   end
 
+  describe "idle stop" do
+    # fails when: a writer with nothing owed holds its process forever, or the
+    # writer started after the stop does not resume at the next seq.
+    test "an idle writer stops and the next one resumes at the next seq", %{cell_id: pid} do
+      on_exit(TestHelpers.override_env(:state_writer_idle_ms, 50))
+      header = TestHelpers.stub_header()
+      {:ok, srv} = Supervisor.find_or_start(pid)
+      for n <- 0..1, do: :ok = WalWriter.append(srv, n, header, "x#{n}")
+      :ok = WalWriter.fsync(srv)
+      ref = Process.monitor(srv)
+
+      assert_receive {:DOWN, ^ref, :process, ^srv, :normal}, 2_000
+      assert wait_until(fn -> WriterRegistry.lookup(pid) == :error end, 2_000)
+
+      {:ok, again} = Supervisor.find_or_start(pid)
+      assert WalWriter.last_persisted_seq(again) == 1
+      assert :ok = WalWriter.append(again, 2, header, "x2")
+      assert TestHelpers.cell_seqs(pid) == [0, 1, 2]
+    end
+  end
+
   describe "close_writers/1" do
-    test "stops every live writer of the class and leaves its files", %{cell_id: cell_id} do
+    test "stops every live writer of the class and leaves its records", %{cell_id: cell_id} do
       {class, _, _} = cell_id
       {:ok, pid} = Supervisor.find_or_start(cell_id)
 
@@ -824,7 +650,7 @@ defmodule Flezha.State.WalWriterTest do
       # dead process on its own `:DOWN` — so it leaves the list after it dies,
       # not with it.
       assert wait_until(fn -> Supervisor.live_writers(class) == [] end, 2_000)
-      assert File.exists?(Paths.wal_path(cell_id))
+      assert CellLog.any?(cell_id)
     end
 
     test "a writer another closer already stopped counts as closed", %{cell_id: cell_id} do
@@ -833,5 +659,12 @@ defmodule Flezha.State.WalWriterTest do
 
       assert WalWriter.close(pid) == :ok
     end
+  end
+
+  # A per-Cell WAL an older build left, holding seqs 0..3: the log's open
+  # imports a valid one, and a writer refuses one holding a corrupt record.
+  defp write_legacy_wal(cell_id, header) do
+    records = for n <- 0..3, do: Frame.encode_record(n, header, "x" <> Integer.to_string(n))
+    TestHelpers.write_legacy_wal(cell_id, records)
   end
 end

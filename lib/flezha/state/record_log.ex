@@ -15,7 +15,7 @@ defmodule Flezha.State.RecordLog do
   it.
   """
 
-  alias Flezha.State.{Paths, RecordFrame, Supervisor, WalWriter}
+  alias Flezha.State.{CellLog, Paths, Supervisor, WalWriter}
 
   @typedoc """
   Turns one raw record into an entry. `{:error, _}` skips the record, which is
@@ -65,15 +65,14 @@ defmodule Flezha.State.RecordLog do
   end
 
   @doc """
-  Decode every complete record through `decode`, in append order. `[]` when the
-  log does not exist. Reads the file directly (no writer needed) and stops at a
-  torn tail — the WAL contract. A record that fails its crc with complete
-  records behind it raises rather than reading as the end of the log.
+  Decode every record through `decode`, in append order. `[]` when the log
+  holds none. Reads the shared log directly (no writer needed); a record the
+  log refused raises rather than reading as the end of the log.
   """
-  @spec read(binary(), decoder()) :: [term()]
-  def read(path, decode) when is_binary(path) and is_function(decode, 3) do
-    path
-    |> RecordFrame.fold_path!([], fn {seq, header, body}, acc ->
+  @spec read(Paths.cell_id(), decoder()) :: [term()]
+  def read(log_id, decode) when is_function(decode, 3) do
+    log_id
+    |> CellLog.fold!([], fn {seq, header, body}, acc ->
       case decode.(seq, header, body) do
         {:ok, entry} -> {:cont, [entry | acc]}
         {:error, _} -> {:cont, acc}

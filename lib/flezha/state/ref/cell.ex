@@ -1,11 +1,28 @@
 defmodule Flezha.State.Ref.Cell do
-  @moduledoc "`{:cell, cell_id}`: a Cell's file set, or a steps instance's task journal."
+  @moduledoc """
+  `{:cell, cell_id}`: a Cell's records in the shared log and its file set, or a
+  steps instance's task journal. Its WAL is the name its records travel under
+  between nodes; a copy kept aside (`Flezha.State.Paths.aside_class/2`) keeps
+  them in that file, and the log imports it once the copy is live.
+  """
 
   use Flezha.State.Ref
 
-  alias Flezha.State.{InputLog, Lineage, Paths, Restore, TaskJournal, WalWriter}
+  alias Flezha.State.{CellLog, InputLog, Lineage, Paths, Restore, TaskJournal, WalWriter}
 
   def wal_path({:cell, cell_id}), do: Paths.wal_path(cell_id)
+  def records({:cell, cell_id} = ref) do
+    if File.regular?(wal_path(ref)), do: super(ref), else: CellLog.read(cell_id)
+  end
+
+  def records_mark({:cell, cell_id}), do: CellLog.tail(cell_id)
+
+  # The Cell's directory holds the files that land after its records.
+  def put_records({:cell, {class, _, _} = cell_id} = ref, bytes) do
+    if Paths.aside?(class),
+      do: super(ref, bytes),
+      else: with(:ok <- File.mkdir_p(Paths.state_dir(cell_id)), do: CellLog.replace(cell_id, bytes))
+  end
   def files({:cell, cell_id}), do: Paths.cell_files(cell_id)
   def snapshots({:cell, cell_id}), do: Paths.snapshot_paths(cell_id)
   def snapshot_path({:cell, cell_id}, seq), do: Paths.snapshot_path(cell_id, seq)

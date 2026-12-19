@@ -8,7 +8,7 @@ defmodule FlezhaTest.State.AdoptionTest do
   use FlezhaTest.Case, fixtures: [:tmp_app_data], async: false
   use Mimic
 
-  alias Flezha.State.{Adoption, Lineage, Paths, TestHelpers}
+  alias Flezha.State.{Adoption, CellLog, Lineage, Paths, TestHelpers}
   alias Flezha.State.DurabilityTier.Artifact
 
   setup do
@@ -16,8 +16,10 @@ defmodule FlezhaTest.State.AdoptionTest do
     cell_id = {class, "task", "k"}
     TestHelpers.write_wal(cell_id, 0..3, "old")
     :ok = Lineage.put(cell_id, %{Lineage.mint(Lineage.read(cell_id).record, -1) | epoch: 0})
-    old = File.read!(Paths.wal_path(cell_id))
+    old = TestHelpers.records!(cell_id)
     lineage = File.read!(Paths.lineage_path(cell_id))
+    # As an adoption sets a copy aside: its records in files, then one rename.
+    :ok = CellLog.export_class(class)
     File.rename!(Paths.class_dir(class), Paths.aside_path(class, :set_aside))
     %{class: class, cell_id: cell_id, old: old, lineage: lineage}
   end
@@ -36,9 +38,9 @@ defmodule FlezhaTest.State.AdoptionTest do
 
     assert :ok = Adoption.adopt_newest(ctx.class, :backend)
 
-    assert File.read!(Paths.wal_path(ctx.cell_id)) == ctx.old
+    assert TestHelpers.records!(ctx.cell_id) == ctx.old
     assert File.read!(Paths.lineage_path(ctx.cell_id)) == ctx.lineage
-    refute File.exists?(Paths.wal_path({ctx.class, "task", "partial"}))
+    refute CellLog.any?({ctx.class, "task", "partial"})
     refute File.exists?(Paths.aside_path(ctx.class, :set_aside))
   end
 
@@ -48,12 +50,12 @@ defmodule FlezhaTest.State.AdoptionTest do
     discarded = Paths.class_dir(ctx.class) <> ".discarded"
     File.rename!(Paths.aside_path(ctx.class, :set_aside), discarded)
     TestHelpers.write_wal(ctx.cell_id, 0..5, "newer")
-    newer = File.read!(Paths.wal_path(ctx.cell_id))
+    newer = TestHelpers.records!(ctx.cell_id)
     refute Enum.any?(Paths.relay_classes(), &String.starts_with?(&1, ctx.class <> "."))
 
     assert :ok = Adoption.adopt_newest(ctx.class, :backend)
 
-    assert File.read!(Paths.wal_path(ctx.cell_id)) == newer
+    assert TestHelpers.records!(ctx.cell_id) == newer
     refute File.exists?(discarded)
   end
 
@@ -72,19 +74,20 @@ defmodule FlezhaTest.State.AdoptionTest do
     File.rename!(Paths.aside_path(ctx.class, :set_aside), live)
     carl = {ctx.class, "task", "carl"}
     TestHelpers.write_wal(carl, 0..1, "only_here")
-    carl_bytes = File.read!(Paths.wal_path(carl))
+    carl_bytes = TestHelpers.records!(carl)
+    :ok = CellLog.export_class(ctx.class)
     File.write!(Path.join(live, "kind"), "steps")
     kept = Enum.map([Paths.wal_path(carl), Path.join(live, "kind")], &Path.relative_to(&1, live))
     File.rename!(live, Paths.aside_path(ctx.class, :set_aside))
     TestHelpers.write_wal(ctx.cell_id, 0..5, "newer")
-    newer = File.read!(Paths.wal_path(ctx.cell_id))
+    newer = TestHelpers.records!(ctx.cell_id)
     :ok = Adoption.mark_landed(ctx.class, kept)
     File.cp!(Path.join(Paths.aside_path(ctx.class, :set_aside), "kind"), Path.join(live, "kind"))
 
     assert :ok = Adoption.adopt_newest(ctx.class, :backend)
 
-    assert File.read!(Paths.wal_path(ctx.cell_id)) == newer
-    assert File.read!(Paths.wal_path(carl)) == carl_bytes
+    assert TestHelpers.records!(ctx.cell_id) == newer
+    assert TestHelpers.records!(carl) == carl_bytes
     assert File.read!(Path.join(live, "kind")) == "steps"
     refute File.exists?(Paths.aside_path(ctx.class, :set_aside))
     assert Adoption.landed_kept(ctx.class) == :none

@@ -14,6 +14,7 @@ crate-type = ["cdylib"]
 [dependencies]
 flz_transport = { path = "../flz_transport" }
 rustler = "0.38"
+crc32fast.workspace = true
 crossbeam.workspace = true
 libc.workspace = true
 mio.workspace = true
@@ -22,6 +23,7 @@ bytes.workspace = true
 rustls.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 flz_transport = { path = "../flz_transport", features = ["test-support"] }
 
 [lints]

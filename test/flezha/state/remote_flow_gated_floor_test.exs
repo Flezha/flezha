@@ -9,7 +9,7 @@ defmodule Flezha.State.RemoteFlowGatedFloorTest do
 
   alias Flezha.State.DurabilityTier.{Manifest, Shipper}
   alias Flezha.State.InputLog.Sweep
-  alias Flezha.State.{RecordFrame, Retention, Snapshot}
+  alias Flezha.State.{CellLog, Retention, Snapshot}
   alias FlezhaTest.Helper.DurabilityBackendStub, as: Stub
 
   setup %{rc: rc} do
@@ -97,15 +97,14 @@ defmodule Flezha.State.RemoteFlowGatedFloorTest do
           into: "",
           do: Frame.encode_record(seq, effect_header(), effect_body([], offset))
 
-    File.mkdir_p!(Path.dirname(Paths.wal_path(a)))
-    File.write!(Paths.wal_path(a), wal)
+    TestHelpers.put_records(a, wal)
     :ok = Lineage.put_dedup(a, %{last_persisted_seq: 7, outbox_flushed_seq: 5, epoch: 0})
     {:ok, _} = Snapshot.write_snapshot(a, 7, TestHelpers.stub_header(), "snap@7")
 
     :ok = Retention.sweep_cell(a, 0)
 
     assert Lineage.progress(a).folded_offset == 30
-    assert RecordFrame.file_size(Paths.wal_path(a)) == 0
+    refute CellLog.any?(a)
   end
 
   defp close_all(cells) do

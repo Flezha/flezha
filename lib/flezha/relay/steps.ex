@@ -32,6 +32,7 @@ defmodule Flezha.Service.Steps do
   alias Flezha.Service.CallerContext
   alias Flezha.Service.RelayManager
   alias Flezha.Service.Steps.Journal
+  alias Flezha.State.CellLog
   alias Flezha.State.Commands
   alias Flezha.State.Completion
   alias Flezha.State.DurabilityTier
@@ -719,12 +720,7 @@ defmodule Flezha.Service.Steps do
     end
   end
 
-  defp wal_bytes(cell_id) do
-    case :file.read_file_info(Paths.wal_path(cell_id)) do
-      {:ok, info} -> elem(info, 1)
-      _ -> 0
-    end
-  end
+  defp wal_bytes(cell_id), do: CellLog.bytes(cell_id)
 
   # The floor is `-1` while no reporter has consumed anything.
   defp retained_input(instance_id) do

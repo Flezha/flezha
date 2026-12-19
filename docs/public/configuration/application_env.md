@@ -316,9 +316,13 @@ setting has one layer: there is no per-class map over a class's own value.
 | `:socket_files_path` | path | derived per run |
 | `:source_credit_window_bytes` | int | derived |
 | `:split_behaviour` | one of `divergence`, `static`, `dynamic` | `divergence` |
+| `:state_log_reclaim_age_ms` | ms | `600000` |
+| `:state_log_segment_bytes` | positive_int | `67108864` |
+| `:state_log_stripes` | positive_int | unset |
 | `:state_replicas` | one of `0`, `1` | `0` |
 | `:state_resync_fun` | term | unset |
 | `:state_root` | path | `storage/app/state` |
+| `:state_writer_idle_ms` | ms | `60000` |
 | `:static_nodes` | list of atom | `""` |
 | `:stop_release_timeout_ms` | ms | `15000` |
 | `:stream_bind_wait_ms` | ms | `30000` |

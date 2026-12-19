@@ -192,7 +192,7 @@ defmodule Flezha.State.PathsTest do
       seed = fn namespace, class, tasklet, name ->
         dir = Path.join([base, namespace, class, tasklet])
         File.mkdir_p!(dir)
-        File.write!(Path.join(dir, name), "bytes")
+        File.write!(Path.join(dir, name), TestHelpers.wal_records(0..0))
       end
 
       seed.("team-a", "orders-op", "task-0", "k1.wal")
@@ -201,6 +201,8 @@ defmodule Flezha.State.PathsTest do
       seed.("team-b", "fills-op", "task-0", "k3.wal")
       File.write!(Path.join([base, "team-b", "fills-op", "input.log"]), "log")
       File.mkdir_p!(Path.join([base, "team-b", "empty-op"]))
+      # The log's open imports the `.wal` files: their Cells are found in it.
+      _ = Flezha.State.CellLog.cells()
 
       %{base: base}
     end

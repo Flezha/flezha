@@ -4,6 +4,13 @@
 
 ### Changed
 
+- **Breaking, on disk:** a controller keeps every Cell's records, and every steps instance's
+  task journal, in a few shared logs under `<state_root>/_log/` instead of one file per Cell, so
+  a sync costs one `fdatasync` per log however many Cells it covers. A compaction, a correction's
+  rewind and a delete are small appends, never file rewrites. The first start of this version
+  imports every per-Cell `.wal` and `task.journal` it finds and removes them; a build from before
+  it cannot read the new layout. A writer with nothing owed now stops after
+  `:state_writer_idle_ms` (60 s) and starts again at its next record.
 - `ctx.effect` calls of one invocation may run side by side, through each language's own
   concurrency (a `CompletableFuture`, `Promise.all`, `asyncio.gather`, threads, goroutines, an
   Elixir `Task`); Rust adds `ctx.effects` for a list of calls, and PHP runs them one after the
@@ -33,6 +40,10 @@
 
 ### Added
 
+- `FLEZHA_STATE_LOG_STRIPES` sets how many shared logs a controller writes (unset: its online
+  schedulers, at most 16), with `:state_log_segment_bytes` and `:state_log_reclaim_age_ms`
+  beside it ([state persistence](docs/internal/state_persistence.md#the-shared-record-log)).
+- `mix bench --cells N` spreads a keyed shape's inputs over `N` keys per relay.
 - `FLEZHA_STATE_REPLICAS=1` keeps each relay's state on one other controller as well, the one
   the relay moves to if its own controller leaves, so a controller that dies with its disk loses
   at most the last few milliseconds of state without a durability backend. A replica further

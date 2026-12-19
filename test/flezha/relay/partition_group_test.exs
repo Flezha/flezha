@@ -24,6 +24,7 @@ defmodule FlezhaTest.Relay.PartitionGroupTest do
   alias Flezha.Runner.FleetManager
   alias Flezha.Service.RelayManager
   alias Flezha.State.Paths
+  alias Flezha.State.TestHelpers
   alias FlezhaTest.Helper.FakeStartRegistry
 
   @namespace "partition-start-test"
@@ -263,15 +264,14 @@ defmodule FlezhaTest.Relay.PartitionGroupTest do
       _ = started_members()
       :ets.delete(registry, "ohlc#p2")
 
-      wal = Paths.wal_path({"ohlc#p2", "task", "key"})
-      File.mkdir_p!(Path.dirname(wal))
-      File.write!(wal, "durable-bytes")
-      on_exit(fn -> File.rm_rf(Paths.class_dir("ohlc#p2")) end)
+      cell = {"ohlc#p2", "task", "key"}
+      TestHelpers.write_wal(cell, 0..0, "durable")
+      on_exit(fn -> TestHelpers.lose_class("ohlc#p2") end)
 
       assert {:ok, %{members: ["ohlc#p2"]}} = PartitionGroup.start(@namespace, builder(), 3)
 
-      # The restart restores from this WAL at bind; converge must not touch it.
-      assert File.read!(wal) == "durable-bytes"
+      # The restart restores from these records at bind; converge must not touch them.
+      assert TestHelpers.records!(cell) == TestHelpers.wal_records(0..0, "durable")
     end
 
     # Fails when: converge builds the ranges before the range check, so naming
@@ -425,6 +425,7 @@ defmodule FlezhaTest.Relay.PartitionGroupRescaleTest do
   alias Flezha.Service.PluginManager
   alias Flezha.State.InputLog
   alias Flezha.State.Paths
+  alias Flezha.State.TestHelpers
   alias Flezha.State.Supervisor, as: StateSupervisor
   alias Flezha.State.TaskJournal
   alias Flezha.State.WalTransfer
@@ -469,12 +470,13 @@ defmodule FlezhaTest.Relay.PartitionGroupRescaleTest do
     end
   end
 
-  defp write_cell(class, tasklet, key, bytes) do
+  defp write_cell(class, tasklet, key, tag) do
     cell = {class, tasklet, key}
-    File.mkdir_p!(Paths.state_dir(cell))
-    File.write!(Paths.wal_path(cell), bytes)
+    TestHelpers.put_records(cell, records(tag))
     cell
   end
+
+  defp records(tag), do: TestHelpers.wal_records(0..0, tag)
 
   defp drain(tag) do
     collect do
@@ -583,12 +585,12 @@ defmodule FlezhaTest.Relay.PartitionGroupRescaleTest do
       assert result.vacated == ["ohlc#p2"]
 
       # The Cell is now p1's, byte-for-byte, and the source is gone.
-      assert File.read!(Paths.wal_path({"ohlc#p1", "candle", "ETH-USD"})) == "eth"
-      refute File.exists?(Paths.wal_path(moved))
+      assert TestHelpers.records!({"ohlc#p1", "candle", "ETH-USD"}) == records("eth")
+      refute Flezha.State.CellLog.any?(moved)
       refute File.exists?(Paths.class_dir("ohlc#p2"))
 
       # The Cell that did not change owner was left exactly where it was.
-      assert File.read!(Paths.wal_path({"ohlc#p0", "candle", "SOL-USD"})) == "sol"
+      assert TestHelpers.records!({"ohlc#p0", "candle", "SOL-USD"}) == records("sol")
     end
 
     test "new members carry the recomputed ranges and the node the state was assembled on" do
@@ -644,11 +646,11 @@ defmodule FlezhaTest.Relay.PartitionGroupRescaleTest do
       write_cell("ohlc#p2", "candle", "ETH-USD", "eth")
 
       assert {:ok, %{cells_moved: 1}} = PartitionGroup.rescale(@namespace, @group, 2)
-      assert File.read!(Paths.wal_path({"ohlc#p1", "candle", "ETH-USD"})) == "eth"
+      assert TestHelpers.records!({"ohlc#p1", "candle", "ETH-USD"}) == records("eth")
 
       # A re-run sees the source gone: nothing is owed, nothing is clobbered.
       assert {:ok, %{cells_moved: 0}} = PartitionGroup.rescale(@namespace, @group, 2)
-      assert File.read!(Paths.wal_path({"ohlc#p1", "candle", "ETH-USD"})) == "eth"
+      assert TestHelpers.records!({"ohlc#p1", "candle", "ETH-USD"}) == records("eth")
     end
   end
 
@@ -817,19 +819,19 @@ defmodule FlezhaTest.Relay.PartitionGroupRescaleTest do
 
       assert {:ok, 2} = WalTransfer.move_cell(node(), {:cell, source}, {:cell, destination})
 
-      assert File.read!(Paths.wal_path(destination)) == "wal-bytes"
+      assert TestHelpers.records!(destination) == records("wal-bytes")
       assert File.read!(Paths.outbox_dedup_path(destination)) == "dedup"
-      refute File.exists?(Paths.wal_path(source))
+      refute Flezha.State.CellLog.any?(source)
 
       # Nothing left to move — and the destination is untouched.
       assert {:ok, 0} = WalTransfer.move_cell(node(), {:cell, source}, {:cell, destination})
-      assert File.read!(Paths.wal_path(destination)) == "wal-bytes"
+      assert TestHelpers.records!(destination) == records("wal-bytes")
     end
 
     test "a move onto itself is a no-op" do
       source = write_cell("class_a", "task", "k1", "wal-bytes")
       assert {:ok, 0} = WalTransfer.move_cell(node(), {:cell, source}, {:cell, source})
-      assert File.read!(Paths.wal_path(source)) == "wal-bytes"
+      assert TestHelpers.records!(source) == records("wal-bytes")
     end
   end
 end

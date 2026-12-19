@@ -230,7 +230,7 @@ defmodule FlezhaTest.System.DynamicCellE2ETest do
     # writes a WAL file — at the identity the trait hook names.
     RelayTestHelper.cast_io(relay_id, @namespace, "#{key}:hello", %{"input_type" => "2"})
 
-    assert wait_until(fn -> File.exists?(Paths.wal_path(cell_id)) end, 15_000),
+    assert wait_until(fn -> Flezha.State.CellLog.any?(cell_id) end, 15_000),
            "controller never wrote a WAL file for the lazily-created Cell"
 
     # A filtered input reaches no Cell at all — there is no keyless-drop path
@@ -240,7 +240,7 @@ defmodule FlezhaTest.System.DynamicCellE2ETest do
     # No further input for the live key: after the 200 ms idle TTL the reaper
     # evicts the Cell and ships delete_cell_state; the controller removes
     # the file. Generous budget for sweep cadence + wire + teardown.
-    assert wait_until(fn -> not File.exists?(Paths.wal_path(cell_id)) end, 15_000),
+    assert wait_until(fn -> not Flezha.State.CellLog.any?(cell_id) end, 15_000),
            "reaper/delete-RPC never removed the evicted Cell's WAL file"
 
     assert Paths.snapshot_paths(cell_id) == []

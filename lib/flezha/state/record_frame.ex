@@ -99,50 +99,6 @@ defmodule Flezha.State.RecordFrame do
     fold(device, path, start, -1, acc, {step, fn acc, _tail -> acc end})
   end
 
-  @doc """
-  `fold_records/4` over a path: open read-only, fold, close. A file that is
-  missing or unreadable folds to `acc` unchanged — absent history is no records,
-  which is what every reader of this framing already means by it.
-
-  The one definition of the open-fold-close dance, shared by the record-log
-  reader, time travel, and the remote durability tier's ship.
-  """
-  @spec fold_path(binary(), acc, ({non_neg_integer(), binary(), binary()}, acc ->
-                                    {:cont, acc} | {:halt, acc})) ::
-          {:ok, acc} | {:error, Frame.refusal()}
-        when acc: term()
-  def fold_path(path, acc, fun) do
-    case :file.open(path, [:raw, :read, :binary]) do
-      {:ok, device} ->
-        try do
-          fold_records(device, path, acc, fun)
-        after
-          :file.close(device)
-        end
-
-      {:error, _} ->
-        {:ok, acc}
-    end
-  end
-
-  @doc """
-  `fold_path/3` for a reader that has no channel to answer a refusal on: a
-  refused record raises rather than being handed back as a shorter history.
-
-  The readers that use it — the record log's decode, time travel and the
-  durability tier's ship — all answer a list or a tuple of bytes, so a refusal
-  returned to them would be indistinguishable from a log that ended there.
-  """
-  @spec fold_path!(binary(), acc, ({non_neg_integer(), binary(), binary()}, acc ->
-                                     {:cont, acc} | {:halt, acc})) :: acc
-        when acc: term()
-  def fold_path!(path, acc, fun) do
-    case fold_path(path, acc, fun) do
-      {:ok, acc} -> acc
-      {:error, refusal} -> raise Frame.refusal_message(path, refusal)
-    end
-  end
-
   # The one walk. `step.(seq, header, body, position, acc)` answers `{:cont, acc}`
   # or `{:halt, result}` per record; where the records end, `stop.(acc, tail)` with
   # `tail` `{last_seq, position, reason, size}` gives the result. A walk never
@@ -293,23 +249,7 @@ defmodule Flezha.State.RecordFrame do
   end
 
   @doc """
-  Drop the records at or above `floor` — the mirror of `cut_below/5`: a
-  correction's rewind drops the suffix it invalidated, keeping the prefix as
-  bytes. The samples below the boundary stay valid. Answers `{:ok, device,
-  index}`, or the refusal when a record below the boundary does not decode —
-  the one cut that deletes what it did not read.
-  """
-  @spec cut_above(Path.t(), :file.io_device(), SeqIndex.t(), non_neg_integer()) ::
-          {:ok, :file.io_device(), SeqIndex.t()} | {:error, term()}
-  def cut_above(path, device, index, floor) do
-    with {:ok, bound} <- position_of(index, device, path, floor),
-         {:ok, file} <- replace_with_range(path, device, 0, bound) do
-      {:ok, file, SeqIndex.cut_above(index, floor, bound)}
-    end
-  end
-
-  @doc """
-  Truncate a log at `bound` in place, for a disk with no room for `cut_above/4`'s
+  Truncate a log at `bound` in place, for a disk with no room for a rewrite's
   copy. `device` may have failed, so `path` is reopened and `device` closed.
   """
   @spec cut_in_place(Path.t(), :file.io_device(), non_neg_integer()) ::

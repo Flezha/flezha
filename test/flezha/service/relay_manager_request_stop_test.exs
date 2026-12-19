@@ -26,7 +26,7 @@ defmodule FlezhaTest.Service.RelayManagerRequestStopTest do
   alias Flezha.Runner.ControlUnit
   alias Flezha.Service.HubManager
   alias Flezha.Service.RelayManager
-  alias Flezha.State.{Completion, Paths}
+  alias Flezha.State.{CellLog, Completion, Paths, TestHelpers}
   alias FlezhaTest.Helper.NodeTestHelper
 
   @namespace "op-mgr-request-stop-test"
@@ -173,9 +173,8 @@ defmodule FlezhaTest.Service.RelayManagerRequestStopTest do
     Quotas |> stub(:record_deallocation, fn _ns, _kind, _n -> :ok end)
     stub_hub_stop(self(), task_id)
 
-    wal = Paths.wal_path({task_id, "op0", "seg"})
-    File.mkdir_p!(Path.dirname(wal))
-    File.write!(wal, "x")
+    cell = {task_id, "op0", "seg"}
+    TestHelpers.write_wal(cell, 0..0)
     :ok = ClassRegistry.put_keep_finished(task_id, keep_finished)
 
     terminal = %{status: "error", error: "boom", result: "r", undo: "", finished_at: 1_700}
@@ -183,14 +182,14 @@ defmodule FlezhaTest.Service.RelayManagerRequestStopTest do
     assert :ok =
              RelayManager.stop_relay(@namespace, task_id, cause: :complete, terminal: terminal)
 
-    wal
+    cell
   end
 
   test "a completed run whose class keeps finished state keeps it with its record" do
     task_id = unique_id()
-    wal = complete(task_id, 24)
+    cell = complete(task_id, 24)
 
-    assert File.exists?(wal)
+    assert CellLog.any?(cell)
 
     assert {:ok,
             %{
@@ -205,8 +204,9 @@ defmodule FlezhaTest.Service.RelayManagerRequestStopTest do
 
   test "a completed run whose class declares nothing leaves no state" do
     task_id = unique_id()
-    complete(task_id, nil)
+    cell = complete(task_id, nil)
 
+    refute CellLog.any?(cell)
     refute File.dir?(Paths.class_dir(task_id))
     assert Completion.read(task_id) == :error
   end
@@ -221,13 +221,13 @@ defmodule FlezhaTest.Service.RelayManagerRequestStopTest do
     Quotas |> stub(:record_deallocation, fn _ns, _kind, _n -> :ok end)
     stub_hub_stop(self(), task_id)
 
-    wal = Paths.wal_path({task_id, "op0", "seg"})
-    File.mkdir_p!(Path.dirname(wal))
-    File.write!(wal, "x")
+    cell = {task_id, "op0", "seg"}
+    TestHelpers.write_wal(cell, 0..0)
     :ok = ClassRegistry.put_keep_finished(task_id, 24)
 
     assert :ok = RelayManager.stop_relay(@namespace, task_id)
 
+    refute CellLog.any?(cell)
     refute File.dir?(Paths.class_dir(task_id))
   end
 

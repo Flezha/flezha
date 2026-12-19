@@ -21,8 +21,11 @@ defmodule Mix.Tasks.Bench.Inputs do
           latency: boolean(),
           rate: pos_integer() | nil,
           pad: {pos_integer(), binary()} | nil,
+          cells: pos_integer(),
           payload: {non_neg_integer(), non_neg_integer()}
         }
+
+  @keyed [:dynamic, :tier, :sleeping]
 
   @doc """
   The run's input settings from its parsed options, or a `Mix.Error` naming
@@ -34,9 +37,10 @@ defmodule Mix.Tasks.Bench.Inputs do
     rate = opts[:rate]
     bytes = opts[:payload_bytes]
     refuse(rate, bytes, shape, via)
+    cells = cells(opts[:cells], shape)
 
     dims = {num_relays, messages_per_relay, warmup}
-    inputs = %{via: via, latency: opts[:latency] || false, rate: rate, pad: nil}
+    inputs = %{via: via, latency: opts[:latency] || false, rate: rate, pad: nil, cells: cells}
     {_, unpadded} = payload_range(shape, inputs, dims)
 
     if bytes != nil and bytes < unpadded do
@@ -71,6 +75,15 @@ defmodule Mix.Tasks.Bench.Inputs do
 
   defp refuse(_rate, _bytes, _shape, _via), do: :ok
 
+  defp cells(nil, _shape), do: 8
+  defp cells(n, shape) when shape in @keyed and n > 0, do: n
+
+  defp cells(n, shape) when shape in @keyed,
+    do: Mix.raise("--cells must be a positive integer, got #{n}")
+
+  defp cells(_n, shape),
+    do: Mix.raise("--cells applies to a keyed shape (dynamic, tier, sleeping), not #{shape}")
+
   # The shortest input is the first relay's first, the longest the last relay's
   # last: every variable part of an input grows with its indices.
   defp payload_range(shape, inputs, {num_relays, messages_per_relay, warmup}) do
@@ -104,13 +117,13 @@ defmodule Mix.Tasks.Bench.Inputs do
 
   @doc "Input `msg_num` of `relay_id`, as seq `seq` of the run."
   @spec build(map(), atom(), String.t(), pos_integer(), non_neg_integer()) :: binary()
-  def build(%{latency: latency, pad: pad}, shape, relay_id, msg_num, seq) do
+  def build(%{latency: latency, pad: pad} = inputs, shape, relay_id, msg_num, seq) do
     body =
       if latency,
         do: "#{seq},#{System.monotonic_time(:nanosecond)}",
         else: "test_msg_#{relay_id}_#{msg_num}"
 
-    shape |> wire(relay_id, msg_num, body) |> pad(pad, latency)
+    shape |> wire(relay_id, rem(msg_num, inputs.cells), body) |> pad(pad, latency)
   end
 
   @doc """
@@ -229,14 +242,11 @@ defmodule Mix.Tasks.Bench.Inputs do
     end
   end
 
-  # Per-shape wire input. The keyed shapes prefix a bounded key (`k0`..`k7`)
-  # so a steady burst exercises 8 Cells per relay without tripping the
-  # dynamic soft cap; `sleeping_counter` folds the value as an integer delta.
-  defp wire(:sleeping, _relay_id, msg_num, _body), do: "k#{rem(msg_num, 8)}:1"
-
-  defp wire(shape, _relay_id, msg_num, body) when shape in [:dynamic, :tier],
-    do: "k#{rem(msg_num, 8)}:#{body}"
-
-  defp wire(:send, relay_id, _msg_num, body), do: "#{relay_id}_sink:#{body}"
-  defp wire(_shape, _relay_id, _msg_num, body), do: body
+  # Per-shape wire input. The keyed shapes prefix the input's key (`k0`..,
+  # `--cells` of them per relay, 8 by default so a steady burst stays under the
+  # dynamic soft cap); `sleeping_counter` folds the value as an integer delta.
+  defp wire(:sleeping, _relay_id, key, _body), do: "k#{key}:1"
+  defp wire(shape, _relay_id, key, body) when shape in [:dynamic, :tier], do: "k#{key}:#{body}"
+  defp wire(:send, relay_id, _key, body), do: "#{relay_id}_sink:#{body}"
+  defp wire(_shape, _relay_id, _key, body), do: body
 end

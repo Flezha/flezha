@@ -10,22 +10,11 @@ defmodule FlezhaTest.Helper.CompactionAssertions do
   port teardown is `NodeTestHelper.ensure_port_dead/1`.
   """
 
-  alias Flezha.State.Paths
+  alias Flezha.State.{CellLog, Paths}
   alias FlezhaTest.Helper.NodeTestHelper
 
-  @doc "Total bytes across the Cell's `*.wal` files."
-  def wal_bytes(cell_id) do
-    Paths.state_dir(cell_id)
-    |> Path.join("*.wal")
-    |> Path.wildcard()
-    |> Enum.map(fn path ->
-      case File.stat(path) do
-        {:ok, %{size: size}} -> size
-        _ -> 0
-      end
-    end)
-    |> Enum.sum()
-  end
+  @doc "The bytes the Cell's live records span in the shared log."
+  def wal_bytes(cell_id), do: CellLog.bytes(cell_id)
 
   @doc "The Cell's snapshot files as `{seq, path}` (empty when none written)."
   def snapshot_files(cell_id), do: Paths.snapshot_paths(cell_id)

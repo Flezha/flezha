@@ -74,6 +74,9 @@ defmodule Mix.Tasks.Bench do
       not for `cell`.
     * `--payload-bytes` - Pad every input to exactly this many bytes. Every run
       reports its input size, with or without it. Not for `sleeping`.
+    * `--cells` - Keys, and so Cells, per relay for the keyed shapes
+      (`dynamic`, `tier`, `sleeping`; default 8). A count past the dynamic soft
+      cap is the run's to configure.
     * `--strict` - Refuse to measure when a box or build warning holds
       (governor, load, `MIX_ENV`, dirty tree, skipped build, fallback or debug
       artifact). Workload warnings such as the durability one never refuse.
@@ -123,6 +126,7 @@ defmodule Mix.Tasks.Bench do
     latency: :boolean,
     rate: :integer,
     payload_bytes: :integer,
+    cells: :integer,
     strict: :boolean
   ]
 

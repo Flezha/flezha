@@ -1,11 +1,12 @@
 defmodule Flezha.State.WalWriterFullDiskTest do
   @moduledoc """
-  A WAL writer whose disk refuses a write or a sync stays up: what it wrote
-  since its last sync is cut from the file and released, never drained, its
-  waiters are refused, what was synced before stays, and the owning runner's
+  A WAL writer whose log refuses an append or a sync stays up. A refused
+  append loses only the Change in hand; a refused sync cuts what was appended
+  since the last sync and releases it, never drained, and refuses its waiters.
+  What was synced before stays, and the owning runner's
   state is pulled again as the new baseline, installed in the writer's order
-  with the one Change the runner restated above it. `TestHelpers.fill_disk/1`
-  stands in for the full disk.
+  with the one Change the runner restated above it. `TestHelpers.refuse_log/1`
+  makes the shared log refuse as a full disk does.
   """
   # async: false: Mimic global mode; Mimic stubs; the shared state root.
   use FlezhaTest.Case, fixtures: [:tmp_app_data, :env], async: false
@@ -19,8 +20,6 @@ defmodule Flezha.State.WalWriterFullDiskTest do
   alias Flezha.Runner.FleetManager.Marks
   alias Flezha.State.{Commands, Paths, Recovery, Supervisor, TestHelpers, WalWriter}
   alias Flezha.State.WriterRegistry
-
-  unless File.exists?("/dev/full"), do: @moduletag(skip: "needs /dev/full")
 
   setup :set_mimic_global_until_exit
 
@@ -50,10 +49,7 @@ defmodule Flezha.State.WalWriterFullDiskTest do
     WalWriter.append_async(pid, seq, TestHelpers.stub_header(), body, "exec-1", credit)
   end
 
-  defp seqs(cell_id) do
-    {:ok, seqs} = TestHelpers.record_seqs(Paths.wal_path(cell_id))
-    seqs
-  end
+  defp seqs(cell_id), do: TestHelpers.cell_seqs(cell_id)
 
   defp stub_control() do
     parent = self()
@@ -64,47 +60,47 @@ defmodule Flezha.State.WalWriterFullDiskTest do
     end)
   end
 
-  # The disk refuses the write of seq 4, so the unsynced seq 3 is cut too.
+  # The log refuses the append of seq 4; the unsynced seq 3 stays.
   defp cut!(pid) do
-    TestHelpers.fill_disk(pid)
+    TestHelpers.refuse_log()
 
     capture_log(fn ->
       append!(pid, 4, "refused", 40)
-      assert WalWriter.last_persisted_seq(pid) == 2
+      assert WalWriter.last_persisted_seq(pid) == 3
     end)
   end
 
-  test "a refused write releases the change in hand and the unsynced one, and keeps the writer",
+  test "a refused append releases the change in hand, keeps the unsynced one and the writer",
        %{pid: pid, cell_id: cell_id} do
     become_loop()
     stub_control()
-    TestHelpers.fill_disk(pid)
+    TestHelpers.refuse_log()
 
     log_text =
       capture_log(fn ->
         append!(pid, 4, "refused", 40)
-        assert WalWriter.last_persisted_seq(pid) == 2
+        assert WalWriter.last_persisted_seq(pid) == 3
       end)
 
     assert log_text =~ "disk refused :enospc"
 
-    # Neither was written durably, so neither may count as drained: a drained
-    # byte is what lets a processed-prefix marker confirm the input behind it.
-    assert_received {:credit_released, @session, 5, ^cell_id}
+    # The refused Change was never written, so it may not count as drained: a
+    # drained byte is what lets a processed-prefix marker confirm its input.
     assert_received {:credit_released, @session, 40, ^cell_id}
+    refute_received {:credit_released, @session, 5, _}
     refute_received {:credit_drained, _, _, _}
-    assert seqs(cell_id) == [0, 1, 2]
+    assert seqs(cell_id) == [0, 1, 2, 3]
 
     # The cut is declared as a gap naming the runner, so the loop resyncs it.
     assert_receive {:declare, :seq_gap, ^cell_id, %{runner_id: "exec-1", trigger: :unsynced}}
 
     # Still full: the waiting form is refused, retryably, by the same writer,
     # and the episode already warned.
-    TestHelpers.fill_disk(pid)
+    TestHelpers.refuse_log()
 
     refute capture_log(fn ->
              assert {:error, {:wal_writer_unavailable, :enospc}} =
-                      WalWriter.append(pid, 3, TestHelpers.stub_header(), "again")
+                      WalWriter.append(pid, 4, TestHelpers.stub_header(), "again")
            end) =~ "disk refused"
 
     assert {:ok, ^pid} = WriterRegistry.lookup(cell_id)
@@ -124,7 +120,7 @@ defmodule Flezha.State.WalWriterFullDiskTest do
     # releasing the one before, which the snapshot covers.
     append!(pid, 5, "drained", 7)
     append!(pid, 6, "restated", 8)
-    assert WalWriter.last_persisted_seq(pid) == 2
+    assert WalWriter.last_persisted_seq(pid) == 3
     assert_receive {:credit_released, @session, 7, ^cell_id}
     refute_received {:credit_drained, _, _, _}
 
@@ -136,7 +132,8 @@ defmodule Flezha.State.WalWriterFullDiskTest do
 
     append!(pid, 7, "next", 6)
     assert capture_log(fn -> :ok = WalWriter.fsync(pid) end) =~ "the disk takes writes again"
-    assert_receive {:credit_drained, @session, 14, ^cell_id}
+    # The kept seq 3 drains with the two above the baseline.
+    assert_receive {:credit_drained, @session, 19, ^cell_id}
     assert seqs(cell_id) == [6, 7]
     refute_received {:declare, :seq_gap, ^cell_id, _}
     refute_received {:control_sent, _, :restore_init_state}
@@ -149,7 +146,7 @@ defmodule Flezha.State.WalWriterFullDiskTest do
     stub_control()
     cut!(pid)
     append!(pid, 6, "held", 9)
-    assert WalWriter.last_persisted_seq(pid) == 2
+    assert WalWriter.last_persisted_seq(pid) == 3
     refute_received {:credit_released, @session, 9, _}
 
     :ok = WalWriter.close(pid)
@@ -164,7 +161,7 @@ defmodule Flezha.State.WalWriterFullDiskTest do
     stub_control()
     cut!(pid)
     append!(pid, 6, "held", 9)
-    assert WalWriter.last_persisted_seq(pid) == 2
+    assert WalWriter.last_persisted_seq(pid) == 3
     refute_received {:credit_released, @session, 9, _}
 
     stub(Flezha.Runner.ControlUnit, :send_control_await, fn _runner_id, {tag, _command}, _opts ->
@@ -182,7 +179,7 @@ defmodule Flezha.State.WalWriterFullDiskTest do
     assert {:ok, :deferred} = Commands.dispatch_compact_cell("exec-1", cell_id, await: true)
 
     # The release is a cast; the call behind it orders it.
-    assert WalWriter.last_persisted_seq(pid) == 2
+    assert WalWriter.last_persisted_seq(pid) == 3
     assert_received {:credit_released, @session, 9, ^cell_id}
 
     # The episode stays open, so the next resync pulls again.
@@ -220,7 +217,7 @@ defmodule Flezha.State.WalWriterFullDiskTest do
     append!(pid, 6, "held", 9)
 
     :ok = WalWriter.install_snapshot(pid, "exec-stale", 5, TestHelpers.stub_header(), "stale")
-    assert WalWriter.last_persisted_seq(pid) == 2
+    assert WalWriter.last_persisted_seq(pid) == 3
     refute_received {:declare, :seq_gap_closed, ^cell_id, _}
     refute_received {:credit_released, @session, 9, _}
 
@@ -277,7 +274,7 @@ defmodule Flezha.State.WalWriterFullDiskTest do
 
     assert capture_log(fn ->
              :ok = WalWriter.install_snapshot(pid, "exec-1", 5, TestHelpers.stub_header(), "s")
-             assert WalWriter.last_persisted_seq(pid) == 2
+             assert WalWriter.last_persisted_seq(pid) == 3
            end) =~ "snapshot refused"
 
     refute_received {:declare, :seq_gap_closed, ^cell_id, _}
@@ -306,13 +303,13 @@ defmodule Flezha.State.WalWriterFullDiskTest do
     header = TestHelpers.stub_header()
     {:ok, 0} = WalWriter.append_next(journal, header, "a")
 
-    TestHelpers.fill_disk(journal)
+    TestHelpers.refuse_log()
 
     assert capture_log(fn ->
              assert {:error, _} = WalWriter.append_next(journal, header, "b")
            end) =~ "disk refused"
 
-    TestHelpers.fill_disk(journal)
+    TestHelpers.refuse_log()
 
     refute capture_log(fn ->
              assert {:error, _} = WalWriter.append_next(journal, header, "b")
@@ -338,9 +335,11 @@ defmodule Flezha.State.WalWriterFullDiskTest do
       )
 
     assert WalWriter.last_persisted_seq(pid) == 4
-    TestHelpers.fill_disk(pid)
+    TestHelpers.refuse_log(:sync)
 
-    assert capture_log(fn -> :ok = WalWriter.fsync(pid) end) =~ "disk refused :einval"
+    assert capture_log(fn ->
+             assert {:error, {:wal_writer_unavailable, :einval}} = WalWriter.fsync(pid)
+           end) =~ "disk refused :einval"
 
     assert {{:reply, {:error, {:wal_writer_unavailable, :einval}}}, :batched, _} =
              :gen_server.wait_response(waiter, 1_000, true)
@@ -355,7 +354,7 @@ defmodule Flezha.State.WalWriterFullDiskTest do
   # A sync-mode answer waits with the batched ones, so a failed sync refuses it.
   test "a sync-mode append refused by a failed sync is answered with the refusal",
        %{pid: pid, cell_id: cell_id} do
-    TestHelpers.fill_disk(pid, "/dev/null")
+    TestHelpers.refuse_log(:sync)
 
     assert capture_log(fn ->
              assert {:error, {:wal_writer_unavailable, :einval}} =

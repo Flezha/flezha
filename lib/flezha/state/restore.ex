@@ -5,19 +5,19 @@ defmodule Flezha.State.Restore do
   The controller reads:
     * The latest snapshot (if any) — supplies `snapshot_bytes` and the
       16-byte `snapshot_header` it was stored with.
-    * The tail-WAL records strictly newer than the snapshot's `seq` —
-      supplies `change_log_bytes` (records concatenated in their on-disk
-      `[seq][len][header][bytes][crc32]` framing).
+    * The Cell's records strictly newer than the snapshot's `seq`, from the
+      shared log (`Flezha.State.CellLog`) — supplies `change_log_bytes`
+      (records concatenated in their `[seq][len][header][bytes][crc32]` framing).
 
   When no snapshot exists, `snapshot_bytes = <<>>` and `change_log_bytes`
-  contains the entire WAL. When neither snapshot nor WAL exist (true
+  holds every record. When neither snapshot nor record exist (true
   cold start), `terminal_seq = -1` and both bodies are empty. `flz state at`
   reads the same payload as of an earlier seq (`Flezha.State.TimeTravel`).
   """
 
   alias Flezha.Relay.ClassRegistry
   alias Flezha.State.Frame
-  alias Flezha.State.{Paths, Snapshot}
+  alias Flezha.State.{CellLog, Paths, Snapshot}
 
   @type payload :: %{
           snapshot_bytes: binary(),
@@ -48,7 +48,7 @@ defmodule Flezha.State.Restore do
         _none_or_unreadable -> {<<>>, <<>>, -1}
       end
 
-    with {:ok, {change_log_bytes, terminal_seq}} <- read_tail_wal(cell_id, snapshot_seq, upto) do
+    with {:ok, {change_log_bytes, terminal_seq}} <- read_tail(cell_id, snapshot_seq, upto) do
       {:ok,
        %{
          snapshot_bytes: snapshot_bytes,
@@ -60,25 +60,17 @@ defmodule Flezha.State.Restore do
   end
 
   @doc """
-  Whether the Cell has any persisted state to restore. A zero-byte WAL
-  (lazily created by the writer before any record landed) is no state: an
-  assembled payload from it would be empty and rebuild a live Cell to
-  `init_state`.
+  Whether the Cell has any persisted state to restore: a snapshot or a record.
   """
   @spec has_persisted_state?(Paths.cell_id()) :: boolean()
-  def has_persisted_state?(cell_id) do
-    Snapshot.latest_snapshot(cell_id) != nil or
-      match?(
-        {:ok, %{size: size}} when size > 0,
-        File.stat(Paths.wal_path(cell_id))
-      )
-  end
+  def has_persisted_state?(cell_id),
+    do: Snapshot.latest_snapshot(cell_id) != nil or CellLog.any?(cell_id)
 
   @doc """
   The SDK language byte stamped in this Cell's durable state, or `nil` when
   it has none.
 
-  Byte 0 of the newest snapshot header, else of the first WAL record's. The
+  Byte 0 of the newest snapshot header, else of the first record's. The
   authority on which SDK wrote a Cell's state, and what the placement guard
   resolves a factory's established language from. A routing decision, not a
   validation: the body is never touched and an unknown value is reported as
@@ -91,7 +83,7 @@ defmodule Flezha.State.Restore do
          {:ok, %{sdk_lang: lang}} <- Frame.decode_header(header) do
       lang
     else
-      _ -> first_wal_lang(cell_id)
+      _ -> first_record_lang(cell_id)
     end
   end
 
@@ -109,53 +101,32 @@ defmodule Flezha.State.Restore do
     |> Enum.find_value(&sdk_lang/1)
   end
 
-  # The WAL's first record carries the same header the snapshot does; the frame
+  # The first record carries the same header the snapshot does; the frame
   # seam cuts both, so neither layout is restated here.
-  defp first_wal_lang(cell_id) do
-    with {:ok, data} <- :file.read_file(Paths.wal_path(cell_id)),
-         {:ok, _seq, header, _body, _raw, _consumed} <- Frame.decode_bytes(data),
-         {:ok, %{sdk_lang: lang}} <- Frame.decode_header(header) do
+  defp first_record_lang(cell_id) do
+    with {:ok, {:ok, %{sdk_lang: lang}}} <-
+           CellLog.fold(cell_id, nil, fn {_seq, header, _body}, nil ->
+             {:halt, Frame.decode_header(header)}
+           end) do
       lang
     else
       _ -> nil
     end
   end
 
-  # Read the WAL once and fold the records in memory; a per-record
-  # `:file.pread` churns small transient refc binaries that fragment the binary
-  # allocator.
-  defp read_tail_wal(cell_id, snapshot_seq, upto) do
-    path = Paths.wal_path(cell_id)
-
-    case :file.read_file(path) do
-      {:ok, data} ->
-        data
-        |> Frame.fold_bytes(
-          {:log, path},
-          {[], snapshot_seq},
-          &tail_record(&1, &2, snapshot_seq, upto)
-        )
-        |> case do
-          {:ok, {acc, term_seq}} -> {:ok, {change_log(acc), term_seq}}
-          {:error, refusal} -> {:error, Frame.refusal_message(path, refusal)}
-        end
-
-      {:error, _} ->
-        {:ok, {<<>>, snapshot_seq}}
+  # The records above the snapshot through `upto`, as the log holds them.
+  defp read_tail(cell_id, snapshot_seq, upto) do
+    with {:ok, bytes} <- CellLog.read(cell_id, snapshot_seq + 1, upto),
+         {:ok, last_seq} <-
+           Frame.fold_bytes(bytes, {:payload, inspect(cell_id)}, snapshot_seq, fn {seq, _, _, _},
+                                                                                  _ ->
+             {:cont, seq}
+           end) do
+      {:ok, {bytes, last_seq}}
+    else
+      {:error, refusal} -> {:error, Frame.refusal_message(inspect(cell_id), refusal)}
     end
   end
-
-  # Keep the on-disk bytes verbatim rather than re-framing them: they are
-  # shipped to the SDK as they lie.
-  defp tail_record({seq, _header, _body, _raw}, acc, _snapshot_seq, upto) when seq > upto,
-    do: {:halt, acc}
-
-  defp tail_record({seq, _header, _body, raw}, {acc, term_seq}, snapshot_seq, _upto) do
-    acc = if seq > snapshot_seq, do: [raw | acc], else: acc
-    {:cont, {acc, max(term_seq, seq)}}
-  end
-
-  defp change_log(acc), do: acc |> Enum.reverse() |> IO.iodata_to_binary()
 
   @doc """
   Establish the language of `factory_id` in `namespace` from the bytes

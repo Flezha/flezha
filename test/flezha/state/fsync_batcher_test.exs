@@ -6,7 +6,7 @@ defmodule Flezha.State.FsyncBatcherTest do
   import ExUnit.CaptureLog
 
   alias Flezha.Process.Timer
-  alias Flezha.State.{FsyncBatcher, Paths, Supervisor, TestHelpers, WalWriter, WriterRegistry}
+  alias Flezha.State.{FsyncBatcher, Supervisor, TestHelpers, WalWriter, WriterRegistry}
   alias FlezhaTest.Helper.NodeTestHelper
 
   setup do
@@ -125,17 +125,16 @@ defmodule Flezha.State.FsyncBatcherTest do
 
     test "a writer that refused its own file is not re-marked dirty" do
       pid = TestHelpers.sample_cell_id("refuser")
-      {:ok, srv} = Supervisor.find_or_start(pid)
       header = TestHelpers.stub_header()
-      for n <- 0..5, do: :ok = WalWriter.append(srv, n, header, "x" <> Integer.to_string(n))
-
-      path = Paths.wal_path(pid)
+      records = for n <- 0..5, do: TestHelpers.build_wal_record(n, header, "x#{n}")
+      path = TestHelpers.write_legacy_wal(pid, records)
       [_first, second | _] = TestHelpers.record_offsets(path)
       TestHelpers.corrupt_record_body(path, second)
 
       # A writer that refused its own file stays alive answering every write
       # with that refusal for the rest of its life, `:fsync` included.
       capture_log(fn ->
+        {:ok, srv} = Supervisor.find_or_start(pid)
         assert {:error, {:crc_mismatch, 0, ^second}} = WalWriter.truncate_up_to(srv, 3)
       end)
 

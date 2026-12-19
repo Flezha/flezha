@@ -22,7 +22,7 @@ defmodule Flezha.State.Replica do
   alias Flezha.Config.Durations
   alias Flezha.Identificator
   alias Flezha.Process.Hub
-  alias Flezha.State.{Paths, Ref}
+  alias Flezha.State.{CellLog, Paths, RecordFrame, Ref}
 
   @table __MODULE__
 
@@ -136,6 +136,22 @@ defmodule Flezha.State.Replica do
   @spec log_path(Ref.t()) :: binary()
   def log_path(ref), do: ref |> Ref.files() |> hd()
 
+  @doc "`count` bytes of what `ref`'s writer appends to, from `offset`: a Cell's records or the log."
+  @spec read_at(Ref.t(), non_neg_integer(), pos_integer()) :: {:ok, binary()} | term()
+  def read_at({:cell, _} = ref, offset, count) do
+    with {:ok, bytes} when byte_size(bytes) > offset <- Ref.records(ref),
+         do: {:ok, binary_part(bytes, offset, min(count, byte_size(bytes) - offset))}
+  end
+
+  def read_at(ref, offset, count), do: RecordFrame.read_at(log_path(ref), offset, count)
+
+  @doc "How many bytes `read_at/3` reads from."
+  @spec size(Ref.t()) :: non_neg_integer()
+  def size({:cell, {class, _, _} = cell_id} = ref),
+    do: if(Paths.aside?(class), do: RecordFrame.file_size(log_path(ref)), else: CellLog.bytes(cell_id))
+
+  def size(ref), do: RecordFrame.file_size(log_path(ref))
+
   @doc "`ref` as its `which` copy (`Paths.aside_class/2`) holds it."
   @spec as(Ref.t(), :replica | :replica_pull) :: Ref.t()
   def as(ref, which), do: rename(ref, Paths.aside_class(Ref.state_key(ref), which))
@@ -145,8 +161,10 @@ defmodule Flezha.State.Replica do
   def promote(relay_class) do
     replica = Paths.aside_class(relay_class, :replica)
 
-    with :ok <- File.rename(Paths.class_dir(replica), Paths.class_dir(relay_class)),
-         do: drop(relay_class)
+    with :ok <- File.rename(Paths.class_dir(replica), Paths.class_dir(relay_class)) do
+      :ok = CellLog.import_class(relay_class)
+      drop(relay_class)
+    end
   end
 
   @doc "Delete this node's replica of `relay_class`, and its namespace claim."

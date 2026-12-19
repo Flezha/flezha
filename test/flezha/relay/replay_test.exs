@@ -209,7 +209,7 @@ defmodule FlezhaTest.Relay.RestoreRefusalTest do
   alias Flezha.Relay.Overwatch
   alias Flezha.Relay.Replay
   alias Flezha.State.Paths
-  alias Flezha.State.RecordFrame
+  alias Flezha.State.Frame
   alias Flezha.State.Restore
   alias Flezha.State.TestHelpers
   alias Flezha.State.WalWriter
@@ -456,20 +456,17 @@ defmodule FlezhaTest.Relay.RestoreRefusalTest do
 
       for n <- 0..5, do: :ok = WalWriter.append(writer, n, header, "x" <> Integer.to_string(n))
 
-      path = Paths.wal_path(id)
-      [_zero, _one, corrupt | _] = TestHelpers.record_offsets(path)
-      size = RecordFrame.file_size(path)
-      TestHelpers.corrupt_record_body(path, corrupt)
+      :ok = WalWriter.fsync(writer)
+      TestHelpers.corrupt_logged(id, Frame.encode_record(2, header, "x2"))
 
       # The correction's own report is a warning, under the suite's `:error` gate.
       on_exit(FlezhaTest.Helper.NodeTestHelper.override_log_level(:warning))
 
       {result, log} = with_log(fn -> Replay.run_replay(tier_state(id), id, 4) end)
 
-      assert {:error, {:crc_mismatch, 1, ^corrupt}} = result
+      assert {:error, {:crc_mismatch, 1, _offset}} = result
       assert log =~ ~r/record_frame_refused .*reason=crc_mismatch/
       assert log =~ "[flezha_correction] refused"
-      assert RecordFrame.file_size(path) == size
     end
   end
 

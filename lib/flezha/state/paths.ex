@@ -20,7 +20,7 @@ defmodule Flezha.State.Paths do
   """
 
   alias Flezha.Layout.Table, as: Layout
-  alias Flezha.State.{Durable, Ref}
+  alias Flezha.State.{CellLog, Durable, Ref}
 
   @type cell_id ::
           {relay_class :: binary(), tasklet_id :: binary(), cell_key :: binary()}
@@ -207,6 +207,7 @@ defmodule Flezha.State.Paths do
   """
   @spec delete_class_dir(binary()) :: :ok
   def delete_class_dir(relay_class) when is_binary(relay_class) do
+    :ok = CellLog.drop_class(relay_class)
     class_dir = class_dir(relay_class)
 
     with {:ok, names} <- File.ls(class_dir) do
@@ -459,8 +460,12 @@ defmodule Flezha.State.Paths do
   """
   @spec durable_refs(binary()) :: [durable_ref()]
   def durable_refs(relay_class) when is_binary(relay_class) do
+    journal_id = journal_id(relay_class)
+
     journal =
-      if File.exists?(journal_path(relay_class)), do: [journal_id(relay_class)], else: []
+      if CellLog.any?(journal_id) or File.regular?(journal_path(relay_class)),
+        do: [journal_id],
+        else: []
 
     logs =
       for {kind, path} <- [
@@ -481,6 +486,7 @@ defmodule Flezha.State.Paths do
   """
   @spec delete_durable(durable_ref()) :: :ok
   def delete_durable(ref) do
+    with {:cell, cell_id} <- ref, do: :ok = CellLog.drop_synced(cell_id)
     files = Ref.files(ref)
     Enum.each(files, &File.rm/1)
     # Deleted state stops counting as durable evidence of prior intent
@@ -505,6 +511,10 @@ defmodule Flezha.State.Paths do
   """
   @spec aside_class(binary(), :replica | :replica_pull) :: binary()
   def aside_class(relay_class, which), do: relay_class <> Map.fetch!(@aside, which)
+
+  @doc "Whether `relay_class` names a copy kept beside a class (`aside_class/2`)."
+  @spec aside?(binary()) :: boolean()
+  def aside?(relay_class), do: String.ends_with?(relay_class, @aside_dirs)
 
   @doc "Every class with a `which` sibling on this node, with its namespace."
   @spec aside_classes(:replica | :replica_pull) :: [{binary(), binary()}]
@@ -534,11 +544,16 @@ defmodule Flezha.State.Paths do
   def cells_of(relay_class) when is_binary(relay_class),
     do: cells_in(relay_class, class_dir(relay_class))
 
+  # A Cell's records are in the shared log; its snapshots, side files and a
+  # `.wal` an older build left are in its directory.
   defp cells_in(relay_class, class_dir) do
-    for tasklet_id <- list_dir(class_dir),
-        cell_key <- cell_keys_in(Path.join(class_dir, tasklet_id)),
-        uniq: true,
-        do: {relay_class, tasklet_id, cell_key}
+    on_disk =
+      for tasklet_id <- list_dir(class_dir),
+          cell_key <- cell_keys_in(Path.join(class_dir, tasklet_id)),
+          do: {relay_class, tasklet_id, cell_key}
+
+    logged = for {_, _, key} = cell <- CellLog.cells(relay_class), key not in @reserved_cell_keys, do: cell
+    Enum.uniq(on_disk ++ logged)
   end
 
   defp prune_class_dir(relay_class) do
@@ -612,6 +627,28 @@ defmodule Flezha.State.Paths do
   end
 
   @doc """
+  Every per-Cell `.wal` under `state_root()`, or under `relay_class`'s
+  directory, a steps instance's journal included, as `{cell_id, path}`: what
+  an older build left, or a copy kept aside that went live.
+  """
+  @spec legacy_wals(binary() | nil) :: [{cell_id(), binary()}]
+  def legacy_wals(relay_class \\ nil) do
+    dirs = if relay_class, do: [{relay_class, class_dir(relay_class)}], else: class_dirs()
+
+    for {class, dir} <- dirs,
+        tasklet <- list_dir(dir),
+        tasklet_dir = Path.join(dir, tasklet),
+        {key, path} <- legacy_wals_in(class, tasklet, tasklet_dir),
+        do: {{class, tasklet, key}, path}
+  end
+
+  defp legacy_wals_in(class, tasklet, dir) do
+    journal = Path.join(dir, @reserved_file_by_key[@journal_cell_key])
+    journals = if class == tasklet and File.regular?(journal), do: [{@journal_cell_key, journal}], else: []
+    scan(dir).wal_files ++ journals
+  end
+
+  @doc """
   Enumerate every Cell that has any persistence file on disk under
   `state_root()`. Walks the directory tree
   `<state_root>/<namespace>/<relay_class>/<tasklet_id>/`.
@@ -625,10 +662,11 @@ defmodule Flezha.State.Paths do
   Namespace directories under `state_root/` — the on-disk answer to "which
   namespaces hold durable state on this node", shared by the Watchdog's
   disk-quota sweep, the boot-time counter rebuild, and `relay_classes/0`.
+  The shared record log's `_log/` is none.
   """
   @spec namespaces() :: [binary()]
   def namespaces() do
-    state_root() |> list_dir() |> Enum.filter(&File.dir?(namespace_dir(&1)))
+    state_root() |> list_dir() |> Enum.filter(&(&1 != "_log" and File.dir?(namespace_dir(&1))))
   end
 
   @doc """

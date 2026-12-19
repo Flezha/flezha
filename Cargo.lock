@@ -522,6 +522,7 @@ name = "flz_nif"
 version = "0.1.1"
 dependencies = [
  "bytes",
+ "crc32fast",
  "crossbeam",
  "flz_transport",
  "libc",
@@ -529,6 +530,7 @@ dependencies = [
  "quinn-proto",
  "rustler",
  "rustls",
+ "tempfile",
 ]
 
 [[package]]

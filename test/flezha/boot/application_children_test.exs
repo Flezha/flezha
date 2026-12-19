@@ -60,6 +60,7 @@ defmodule Flezha.Boot.ApplicationChildrenTest do
     # The running copies of shareable plugins, one per plugin on this controller.
     Flezha.Plugin.Shared.WorkerSup,
     Flezha.Relay.MessageHandlerTaskSup,
+    Flezha.State.CellLog,
     Flezha.State.WriterRegistry,
     Flezha.State.Supervisor,
     Flezha.State.FsyncBatcher,

@@ -380,17 +380,16 @@ Everything durable lives under `storage/app/`. The state root is
 
 ```text
 storage/app/
+  state/_log/<stripe>/<n>.seg      every cell's write-ahead records, and every steps
+                                   instance's task journal, in a few shared logs
   state/<namespace>/<relay_class>/
     input.log                      the input log, when the class has one
     effectively_once, ack_checkpoint, run, ...
                                    one small file per setting that is not the default
     <tasklet_id>/
-      <cell_key>.wal               the cell's write-ahead log
-      <cell_key>.snap.<seq>        its snapshots
+      <cell_key>.snap.<seq>        the cell's snapshots
       <cell_key>.outbox.dedup      its outbox position
       <cell_key>.lineage           its epoch, kept apart from the outbox position
-  state/<namespace>/<instance_id>/<instance_id>/task.journal
-                                   a steps instance's task journal
   dlq/<relay_class>/<tasklet_id>/entries.jsonl, <entry_id>.bin
   process_hub/<hub_id>/registry.dets
   audit/, auth/, certs/

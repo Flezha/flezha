@@ -505,7 +505,6 @@ defmodule Flezha.State.WalWriterOutboxTest do
     assert DlqStore.list(rc) == []
     assert InputLog.watermark(rc) == nil
     :ok = WalWriter.close(pid)
-    File.rm!(wal_path)
     File.rm(Paths.outbox_dedup_path(cell_id))
 
     # Complete record: park AND offset recover together.
@@ -545,8 +544,7 @@ defmodule Flezha.State.WalWriterOutboxTest do
 
       refute_dispatched(pid)
       :ok = WalWriter.close(pid)
-      # The writer truncated the torn tail; reset the fixture for the next cut.
-      File.rm!(wal_path)
+      # The writer imported the records before the torn tail; reset the fixture.
       File.rm(Paths.outbox_dedup_path(cell_id))
     end
 

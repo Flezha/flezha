@@ -4,8 +4,8 @@ defmodule Flezha.State.Retention do
 
   On each pass, walks every Cell under `Paths.state_root/0` and prunes
   snapshots strictly older than `now - retention_hours` (keeping at minimum the
-  latest snapshot) and WAL records whose `seq <= kept_snapshot_seq`, by chunk
-  rewrite through `cell.wal.rewriting` -> rename.
+  latest snapshot) and WAL records whose `seq <= kept_snapshot_seq`, by a cut
+  entry in the shared log (`Flezha.State.CellLog`).
 
   `retention_hours = 0` disables time-travel for that Relay class: the WAL
   is truncated to the latest snapshot's seq on every pass — compact and forget.
@@ -29,13 +29,12 @@ defmodule Flezha.State.Retention do
   alias Flezha.State.WalWriter.{Epoch, RemoteGate}
 
   alias Flezha.State.{
+    CellLog,
     Completion,
     Lineage,
     Metrics,
     Paths,
     PersistenceResolver,
-    RecordFrame,
-    SeqIndex,
     WalWriter,
     WriterRegistry
   }
@@ -179,42 +178,33 @@ defmodule Flezha.State.Retention do
     end
   end
 
-  # The WAL keeps the records above `seq`. Under the Cell's file lock no writer
-  # opens; one already up cuts its own file, asked once the lock is let go, since
-  # its boot may be waiting on that lock.
+  # The log keeps the records above `seq`. Under the Cell's file lock no writer
+  # opens; one already up cuts its own records, asked once the lock is let go,
+  # since its boot may be waiting on that lock.
   defp cut(cell_id, seq) do
     case WriterRegistry.with_files(cell_id, fn -> cut_offline(cell_id, seq) end) do
       {:ok, writer} -> WalWriter.truncate_up_to(writer, seq)
-      _cut_or_no_wal -> :ok
+      _cut_or_none -> :ok
     end
   end
 
+  # A bump still pending is the writer's to finish at its boot; a fold before it
+  # would count records it drops. A cut reads the writer's state from the log,
+  # gated by the persisted flush cursor.
   defp cut_offline(cell_id, seq) do
-    path = Paths.wal_path(cell_id)
-
-    # A bump still pending is the writer's to finish at its boot; a fold before it
-    # would count records it drops. A cut reads the writer's state from disk, gated
-    # by the persisted flush cursor.
     with :error <- WriterRegistry.lookup(cell_id),
-         %{cut: nil, record: record, progress: progress} <- Lineage.read(cell_id),
-         {:ok, device} <- :file.open(path, [:raw, :read, :write, :binary]) do
+         %{cut: nil, record: record, progress: progress} <- Lineage.read(cell_id) do
       holder = %{
         cell_id: cell_id,
         lineage: record,
         folded_offset: progress.folded_offset,
         outbox_epoch: progress.epoch,
         outbox_durable_seq: progress.outbox_flushed_seq,
-        remote: RemoteGate.new(cell_id, :record),
-        wal_path: path,
-        file_handle: device,
-        seq_index: SeqIndex.new(RecordFrame.file_size(path))
+        remote: RemoteGate.new(cell_id, :record)
       }
 
-      {cut, %{file_handle: file}} = Epoch.cut_below(holder, seq, 0)
-      _ = :file.close(file)
-
-      if cut == :ok,
-        do: Metrics.put(Metrics.for_cell(cell_id), :wal_size_bytes, RecordFrame.file_size(path))
+      with {:ok, _holder} <- Epoch.cut_below(holder, seq),
+           do: Metrics.put(Metrics.for_cell(cell_id), :wal_size_bytes, CellLog.bytes(cell_id))
     end
   end
 
