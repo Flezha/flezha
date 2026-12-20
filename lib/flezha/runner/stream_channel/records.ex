@@ -546,9 +546,9 @@ defmodule Flezha.Runner.StreamChannel.Records do
   # The sender meters nothing before it adopts the window, and its ack names
   # how much that was: those bytes are admitted un-debited, before the ack
   # (`:offered`) and after it until the last of them has arrived (`:arming`).
-  def credit_admit(%{credit: {phase, %CreditLedger{} = ledger}} = state, _class, size)
+  def credit_admit(%{credit: {phase, %CreditLedger{}, _pending} = credit} = state, _class, size)
       when phase in [:offered, :arming] do
-    {unmetered(size), %{state | credit: account_unmetered(phase, ledger, -size)}}
+    {unmetered(size), %{state | credit: account_unmetered(credit, -size)}}
   end
 
   # `:legacy` (nack / kill switch at offer time) admits un-metered.
@@ -558,14 +558,15 @@ defmodule Flezha.Runner.StreamChannel.Records do
   The credit state once `bytes` more of the sender's un-metered ones are
   accounted for: negative as they arrive, the ack's count as it lands. Acked,
   it stays `:arming` until the last has arrived, then is the plain ledger.
+  `pending` is the un-metered bytes yet to arrive, below zero until the ack.
   """
-  def account_unmetered(phase, %CreditLedger{} = ledger, bytes) do
-    ledger = %{ledger | unmetered: ledger.unmetered + bytes}
+  def account_unmetered({phase, %CreditLedger{} = ledger, pending}, bytes) do
+    pending = pending + bytes
 
     cond do
-      phase == :offered -> {:offered, ledger}
-      ledger.unmetered > 0 -> {:arming, ledger}
-      true -> %{ledger | unmetered: 0}
+      phase == :offered -> {:offered, ledger, pending}
+      pending > 0 -> {:arming, ledger, pending}
+      true -> ledger
     end
   end
 
@@ -601,7 +602,7 @@ defmodule Flezha.Runner.StreamChannel.Records do
       send(parent, credit_verdict(outcome, session))
     end)
 
-    %{state | credit: {:offered, CreditLedger.new(session, window, low)}}
+    %{state | credit: {:offered, CreditLedger.new(session, window, low), 0}}
   end
 
   # Only an ack naming THIS session admits the window; anything else — a decode

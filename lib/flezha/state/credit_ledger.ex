@@ -11,18 +11,7 @@ defmodule Flezha.State.CreditLedger do
   """
 
   @enforce_keys [:session, :window, :low]
-  defstruct [
-    :session,
-    :window,
-    :low,
-    debited: 0,
-    drained: 0,
-    granted: 0,
-    overrun?: false,
-    # Bytes the sender shipped un-metered that have yet to arrive; below zero
-    # until its ack names how many there were.
-    unmetered: 0
-  ]
+  defstruct [:session, :window, :low, debited: 0, drained: 0, granted: 0, overrun?: false]
 
   @type t :: %__MODULE__{
           session: binary(),
@@ -31,8 +20,7 @@ defmodule Flezha.State.CreditLedger do
           debited: non_neg_integer(),
           drained: non_neg_integer(),
           granted: non_neg_integer(),
-          overrun?: boolean(),
-          unmetered: integer()
+          overrun?: boolean()
         }
 
   def new(session, window, low) when window > 0 and low > 0 do

@@ -132,7 +132,6 @@ defmodule Flezha.Boot.StatePathMigratorTest do
   describe "resolver/migrator coherence" do
     test "migrate/0 leaves resolver-written WAL in place and the reader finds it" do
       root = TestHelpers.tmp_app_data_dir()
-      on_exit(fn -> File.rm_rf!(root) end)
       pid = TestHelpers.sample_cell_id()
 
       # Written through the resolver — which places it under the `_system`

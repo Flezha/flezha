@@ -19,6 +19,7 @@ defmodule FlezhaTest.Runner.StreamChannelCreditTest do
 
   alias Flezha.Identificator
   alias Flezha.Runner.StreamChannel
+  alias Flezha.State.CreditLedger
   alias Flezha.State.Metrics
   alias Flezha.State.TestHelpers
   alias Flezha.State.WalWriter
@@ -275,7 +276,7 @@ defmodule FlezhaTest.Runner.StreamChannelCreditTest do
 
       writer = writer_pid({ctx.class, "op1", "k1"})
       await(fn -> WalWriter.last_persisted_seq(writer) == 2 end)
-      assert %{debited: 0, unmetered: 0} = :sys.get_state(ctx.channel).credit
+      assert %CreditLedger{debited: 0} = :sys.get_state(ctx.channel).credit
 
       :ok = push_frame(ctx.channel, f3)
       f3_size = byte_size(f3)
