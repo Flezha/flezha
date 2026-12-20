@@ -347,16 +347,20 @@ defmodule Flezha.State.Paths do
   @spec snapshot_paths(cell_id()) :: [{non_neg_integer(), binary()}]
   def snapshot_paths({_, _, cell_key} = pid) do
     dir = state_dir(pid)
-    snaps = for name <- RawFile.list_dir(dir), seq = snapshot_seq(cell_key, name), do: {seq, name}
+    prefix = encode_cell_key(cell_key) <> ".snap."
+    snaps = for name <- RawFile.list_dir(dir), seq = snapshot_seq(prefix, name), do: {seq, name}
 
     snaps
     |> Enum.sort_by(&elem(&1, 0))
     |> Enum.map(fn {seq, name} -> {seq, Path.join(dir, name)} end)
   end
 
-  defp snapshot_seq(cell_key, name) do
-    with ["", seq_str] <- String.split(name, encode_cell_key(cell_key) <> ".snap.", parts: 2),
-         {seq, ""} <- Integer.parse(seq_str),
+  defp snapshot_seq(prefix, name) do
+    with true <- String.starts_with?(name, prefix),
+         {seq, ""} <-
+           Integer.parse(
+             binary_part(name, byte_size(prefix), byte_size(name) - byte_size(prefix))
+           ),
          do: seq,
          else: (_ -> nil)
   end
