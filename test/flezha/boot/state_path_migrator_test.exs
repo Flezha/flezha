@@ -92,8 +92,12 @@ defmodule Flezha.Boot.StatePathMigratorTest do
         "flezha_fresh_root_#{System.unique_integer([:positive])}"
       ])
 
-    Application.put_env(:flezha, :state_root, fresh)
-    on_exit(fn -> File.rm_rf!(fresh) end)
+    restore = TestHelpers.override_env(:state_root, fresh)
+
+    on_exit(fn ->
+      restore.()
+      File.rm_rf!(fresh)
+    end)
 
     result = StatePathMigrator.migrate()
 
