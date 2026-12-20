@@ -160,8 +160,12 @@ defmodule Flezha.Boot.StatePathMigratorTest do
         ])
 
       File.mkdir_p!(dir)
-      on_exit(fn -> File.rm_rf!(dir) end)
-      Application.put_env(:flezha, :state_root, dir)
+      restore = TestHelpers.override_env(:state_root, dir)
+
+      on_exit(fn ->
+        restore.()
+        File.rm_rf!(dir)
+      end)
 
       assert Paths.state_root() == dir
 
