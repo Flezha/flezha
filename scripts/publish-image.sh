@@ -23,6 +23,7 @@
 #
 # Usage (logged in as flezha — `docker login -u flezha`):
 #   scripts/publish-image.sh            # prod (default): :<version> + :latest manifests
+#                                       #   (a pre-release version gets no :latest)
 #   scripts/publish-image.sh --prod     # same as default
 #   scripts/publish-image.sh --dev      # dev: :latest-dev-<arch> + :latest-dev manifest
 #   REPUBLISH=1 scripts/publish-image.sh  # overwrite an already-published version tag
@@ -58,8 +59,10 @@ cd "$(dirname "$0")/.."
 if [ "$mode" = "prod" ]; then
   dockerfile="deploy/docker/prod/Dockerfile.controller"
   version=$(scripts/manifest_pin.sh mix.exs version) || exit 1
-  # The immutable version tag first: it is what the k8s manifests pin.
-  families=("$version" "latest")
+  # The immutable version tag first: it is what the k8s manifests pin. A
+  # pre-release (0.2.0-rc.1) never moves :latest.
+  families=("$version")
+  [[ "$version" == *-* ]] || families+=("latest")
 else
   dockerfile="deploy/docker/dev/Dockerfile.runtime"
   families=("latest-dev")

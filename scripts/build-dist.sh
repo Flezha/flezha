@@ -187,6 +187,10 @@ RUBY_GEM_MINORS="3.3,3.4"
 # The bundled plugins' packages, one per submodule under plugins/.
 PLUGINS_OUT="${REPO_ROOT}/_build/.dist/plugins"
 RELEASE_VERSION="$(awk -F'"' '/^version = / { print $2; exit }' "${REPO_ROOT}/Cargo.toml")"
+# PyPI and RubyGems spell a pre-release their own way (0.2.0rc1, 0.2.0.rc1), so
+# a wheel or gem file is named by the version its own package declares.
+WHEEL_VERSION="$(awk -F'"' '/^version = / { print $2; exit }' "${REPO_ROOT}/sdk/python/pyproject.toml")"
+GEM_VERSION="$(awk -F'"' '/^  VERSION = / { print $2; exit }' "${REPO_ROOT}/sdk/ruby/lib/flezha/version.rb")"
 SDK_DIST="${REPO_ROOT}/sdk/java/flezha-sdk/dist"
 TEST_APP_DIST="${REPO_ROOT}/test/apps/java_runner/dist"
 
@@ -293,7 +297,7 @@ if [[ "${MODE}" == "stage-release" ]]; then
     local tag wheels=()
     shopt -s nullglob
     while IFS='|' read -r tag _; do
-      wheels=("${WHEELS_OUT}"/flezha-"${RELEASE_VERSION}"-*"${tag}"-*.whl)
+      wheels=("${WHEELS_OUT}"/flezha-"${WHEEL_VERSION}"-*"${tag}"-*.whl)
       if (( ${#wheels[@]} != ${#ALL_TRIPLES[@]} )); then
         missing+=("${#wheels[@]} of ${#ALL_TRIPLES[@]} ${tag} wheels in ${WHEELS_OUT}")
       fi
@@ -392,7 +396,7 @@ PY
     fi
     stage_asset "${TOOLS_OUT}/${dir}/flz-fake-controller${bin_ext}" \
                 "$(release_binary_name "${dir}" "${bin_ext}")"
-    gem="flezha-${RELEASE_VERSION}-${TRIPLE_TO_GEM_PLATFORM[${t}]}.gem"
+    gem="flezha-${GEM_VERSION}-${TRIPLE_TO_GEM_PLATFORM[${t}]}.gem"
     stage_asset "${RUBY_GEMS_OUT}/${gem}" "${gem}"
     nif="$(elixir_nif_name "${t}" "${RELEASE_VERSION}").tar.gz"
     stage_asset "${ELIXIR_NIFS_OUT}/${nif}" "${nif}"
@@ -669,7 +673,7 @@ for t in "${ALL_TRIPLES[@]}"; do
   bold "── building the ${platform} gem"
   if ( cd "${RUBY_GEM_SOURCE}" &&
        rb-sys-dock --platform "${platform}" --ruby-versions "${RUBY_GEM_MINORS}" --build "${dock_prelude[@]}" ); then
-    cp -f "${RUBY_GEM_SOURCE}/pkg/flezha-${RELEASE_VERSION}-${platform}.gem" "${RUBY_GEMS_OUT}/"
+    cp -f "${RUBY_GEM_SOURCE}/pkg/flezha-${GEM_VERSION}-${platform}.gem" "${RUBY_GEMS_OUT}/"
   else
     red "  cannot build the ${platform} gem on this host"
     UNBUILDABLE+=("the ${platform} gem")
