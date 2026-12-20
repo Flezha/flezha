@@ -10,7 +10,7 @@ defmodule Flezha.State.CellLog.Files do
   """
 
   alias Flezha.Process.Cspec
-  alias Flezha.State.{CellLog, Frame, Paths}
+  alias Flezha.State.{CellLog, Frame, Paths, RawFile}
 
   @type wal_files :: [{CellLog.cell_id(), Path.t()}]
 
@@ -77,7 +77,7 @@ defmodule Flezha.State.CellLog.Files do
   # The records up to a torn tail, or the refusal of a record that fails its
   # crc with records behind it.
   defp read(path) do
-    with {:ok, bytes} <- File.read(path),
+    with {:ok, bytes} <- RawFile.read(path),
          {:ok, size} <-
            Frame.fold_bytes(bytes, {:log, path}, 0, fn {_, _, _, raw}, size ->
              {:cont, size + byte_size(raw)}

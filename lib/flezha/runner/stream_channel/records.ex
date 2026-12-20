@@ -524,7 +524,7 @@ defmodule Flezha.Runner.StreamChannel.Records do
   # this channel, so its writer reports the drain the markers confirm on.
   def credit_admit(%{credit: nil} = state, relay_class, size) do
     if credit_enabled?() do
-      {unmetered(size), offer_credit_window(state, relay_class)}
+      credit_admit(offer_credit_window(state, relay_class), relay_class, size)
     else
       {unmetered(size), state}
     end
@@ -543,9 +543,31 @@ defmodule Flezha.Runner.StreamChannel.Records do
     end
   end
 
-  # `:offered` (handshake in flight) and `:legacy` (nack / kill switch at
-  # offer time) both admit un-metered.
+  # The sender meters nothing before it adopts the window, and its ack names
+  # how much that was: those bytes are admitted un-debited, before the ack
+  # (`:offered`) and after it until the last of them has arrived (`:arming`).
+  def credit_admit(%{credit: {phase, %CreditLedger{} = ledger}} = state, _class, size)
+      when phase in [:offered, :arming] do
+    {unmetered(size), %{state | credit: account_unmetered(phase, ledger, -size)}}
+  end
+
+  # `:legacy` (nack / kill switch at offer time) admits un-metered.
   def credit_admit(state, _class, size), do: {unmetered(size), state}
+
+  @doc """
+  The credit state once `bytes` more of the sender's un-metered ones are
+  accounted for: negative as they arrive, the ack's count as it lands. Acked,
+  it stays `:arming` until the last has arrived, then is the plain ledger.
+  """
+  def account_unmetered(phase, %CreditLedger{} = ledger, bytes) do
+    ledger = %{ledger | unmetered: ledger.unmetered + bytes}
+
+    cond do
+      phase == :offered -> {:offered, ledger}
+      ledger.unmetered > 0 -> {:arming, ledger}
+      true -> %{ledger | unmetered: 0}
+    end
+  end
 
   defp unmetered(size), do: %{channel: self(), session: nil, wire_size: size}
 
@@ -576,7 +598,7 @@ defmodule Flezha.Runner.StreamChannel.Records do
           timeout: Durations.get(:credit_handshake_timeout_ms)
         )
 
-      send(parent, {credit_verdict(outcome, session), session})
+      send(parent, credit_verdict(outcome, session))
     end)
 
     %{state | credit: {:offered, CreditLedger.new(session, window, low)}}
@@ -586,12 +608,15 @@ defmodule Flezha.Runner.StreamChannel.Records do
   # failure, another session's ack, a refused round-trip — is a nack.
   defp credit_verdict({:ok, raw_data}, session) do
     case RunnerCommands.CreditWindowAck.decode(raw_data) do
-      {:ok, %RunnerCommands.CreditWindowAck{stream_id: ^session}} -> :credit_ack
-      _ -> :credit_nack
+      {:ok, %RunnerCommands.CreditWindowAck{stream_id: ^session} = ack} ->
+        {:credit_ack, session, ack.unmetered_bytes}
+
+      _ ->
+        {:credit_nack, session}
     end
   end
 
-  defp credit_verdict(_outcome, _session), do: :credit_nack
+  defp credit_verdict(_outcome, session), do: {:credit_nack, session}
 
   # Overrun observability: the counter always, the anomaly event and the
   # warning once per episode (`pre.overrun?` is the pre-admit flag).

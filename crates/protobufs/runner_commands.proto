@@ -589,6 +589,10 @@ message CreditWindowInit {
 // session credit-speaking and starts enforcing the byte ledger.
 message CreditWindowAck {
     string stream_id = 1;
+    // Credit-metered bytes the SDK shipped on this attach before it adopted
+    // the window: the controller admits that many more without debiting them,
+    // so both ledgers start from the same frames. Absent (0) from older SDKs.
+    uint64 unmetered_bytes = 2;
 }
 
 // Controller -> SDK. Replenishes `bytes` of send credit for the session

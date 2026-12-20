@@ -9,7 +9,7 @@ defmodule Flezha.State.Lineage do
 
   require Logger
 
-  alias Flezha.State.{Frame, Paths, WriterRegistry}
+  alias Flezha.State.{Frame, Paths, RawFile, WriterRegistry}
 
   @type cut :: nil | {:above, non_neg_integer()}
   @type stored :: %{
@@ -120,7 +120,7 @@ defmodule Flezha.State.Lineage do
   defp record(cell_id) do
     path = Paths.lineage_path(cell_id)
 
-    with {:ok, <<@head::binary, crc::32, body::binary>>} <- File.read(path),
+    with {:ok, <<@head::binary, crc::32, body::binary>>} <- RawFile.read(path),
          ^crc <- Frame.crc32(@head, body),
          %{epoch: epoch} = record when is_integer(epoch) <- :erlang.binary_to_term(body, [:safe]),
          [] <- @keys -- Map.keys(record) do
@@ -142,7 +142,7 @@ defmodule Flezha.State.Lineage do
   @spec dedup(Paths.cell_id()) :: progress()
   def dedup(cell_id) do
     {seq, flushed, epoch, folded} =
-      case File.read(Paths.outbox_dedup_path(cell_id)) do
+      case RawFile.read(Paths.outbox_dedup_path(cell_id)) do
         {:ok, <<s::64, f::64-signed, e::64, o::64-signed>>} -> {s, f, e, o}
         {:ok, <<s::64, f::64-signed, e::64>>} -> {s, f, e, -1}
         {:ok, <<s::64>>} -> {s, -1, 0, -1}

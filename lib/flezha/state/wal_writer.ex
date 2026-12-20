@@ -278,8 +278,11 @@ defmodule Flezha.State.WalWriter do
   def outbox_status(server, timeout \\ Durations.get(:wal_writer_call_ms)),
     do: call(server, :outbox_status, timeout)
 
+  # A writer stops when idle, so one gone or stopping since it was listed is no
+  # failure of a sweep.
   @spec stall_status(GenServer.server()) :: stall_status()
-  def stall_status(server), do: call(server, :stall_status)
+  def stall_status(server),
+    do: call(server, :stall_status, nil, %{noproc: false, orderly: false})
 
   @doc "A pull `runner_id` refused for credit: the writers it owns let go of what they hold."
   @spec pull_refused(binary()) :: :ok
@@ -315,9 +318,10 @@ defmodule Flezha.State.WalWriter do
   # One writer per cell, so `server` is a resolved pid or registered name that
   # can be mid-restart or gone. Every entry point declares the same refusal
   # rather than waiting out the default and dying with it.
-  defp call(server, request, timeout \\ nil) do
+  defp call(server, request, timeout \\ nil, log \\ :warning) do
     SafeCall.bounded(server, request, timeout || Durations.get(:wal_writer_call_ms),
-      on_error: &{:error, {:wal_writer_unavailable, &1}}
+      on_error: &{:error, {:wal_writer_unavailable, &1}},
+      log: log
     )
   end
 
@@ -380,7 +384,7 @@ defmodule Flezha.State.WalWriter do
 
   def handle_call({:append_next, header, body, opts}, from, state) do
     dedup? = Keyword.get(opts, :dedup, false)
-    state = if dedup?, do: ensure_header_index(state), else: state
+    state = if dedup?, do: Admission.ensure_header_index(state), else: state
 
     case dedup? and Map.fetch(state.header_index, header) do
       {:ok, seq} ->
@@ -395,6 +399,11 @@ defmodule Flezha.State.WalWriter do
         end
     end
   end
+
+  # With nothing to sync the dedup file is written before the answer, so a caller
+  # reading it next finds it current.
+  def handle_call(:fsync, from, %{pending_since_us: nil} = state),
+    do: {:noreply, state |> do_fsync() |> Admission.owe(from, :ok)}
 
   def handle_call(:fsync, from, state),
     do: {:noreply, state |> Admission.owe(from, :ok) |> do_fsync()}
@@ -419,7 +428,7 @@ defmodule Flezha.State.WalWriter do
   # dedup window releases the records in every case. What the dropped records
   # consumed is folded first (`Epoch.cut_below/2`).
   def handle_call({:truncate_up_to, seq}, _from, state) do
-    case Epoch.cut_below(trim_header_index(state, seq), seq) do
+    case Epoch.cut_below(Admission.trim_header_index(state, seq), seq) do
       {:ok, state} ->
         {:reply, :ok, state |> after_prefix_cut(seq) |> append_held()}
 
@@ -699,34 +708,6 @@ defmodule Flezha.State.WalWriter do
 
   defp arm_idle(state), do: arm_timer(state, :idle, Durations.get(:state_writer_idle_ms), :idle)
 
-  # ---------- Header dedup ----------
-
-  # `header => seq` for every record in the log, built once per writer
-  # lifetime by the first keyed append. The log is the set a keyed log dedups
-  # against: a prefix cut trims it, a rewind drops it for a rebuild.
-  defp ensure_header_index(%{header_index: nil} = state) do
-    # The boot read this Cell's tail before any append reached it, so a
-    # refused record here is impossible, not a case.
-    {:ok, index} =
-      CellLog.fold(state.cell_id, %{}, fn {seq, header, _}, acc ->
-        {:cont, Map.put(acc, header, seq)}
-      end)
-
-    %{state | header_index: index}
-  end
-
-  defp ensure_header_index(state), do: state
-
-  defp note_header(%{header_index: nil} = state, _header, _seq), do: state
-
-  defp note_header(state, header, seq),
-    do: %{state | header_index: Map.put(state.header_index, header, seq)}
-
-  defp trim_header_index(%{header_index: nil} = state, _seq), do: state
-
-  defp trim_header_index(state, seq),
-    do: %{state | header_index: Map.reject(state.header_index, fn {_, s} -> s <= seq end)}
-
   # The bookkeeping a prefix cut owes.
   defp after_prefix_cut(state, seq) do
     size = CellLog.bytes(state.cell_id)
@@ -777,7 +758,7 @@ defmodule Flezha.State.WalWriter do
         new_pending = state.pending_bytes + size
 
         new_state = %{
-          note_header(state, header, seq)
+          Admission.note_header(state, header, seq)
           | last_persisted_seq: seq,
             last_advance_at: now,
             owning_runner: runner_id || state.owning_runner,

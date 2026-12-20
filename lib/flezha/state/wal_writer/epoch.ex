@@ -348,11 +348,11 @@ defmodule Flezha.State.WalWriter.Epoch do
   def drop_unsynced(state, reason) do
     floor = state.synced_seq + 1
     _ = CellLog.rewind(state.cell_id, floor - 1)
-    refusal = {:error, {:wal_writer_unavailable, reason}}
 
-    for %{waiters: waiters} <- [%{waiters: state.sync_waiters} | :queue.to_list(state.syncing)],
-        {from, _reply} <- waiters,
-        do: GenServer.reply(from, refusal)
+    waiters =
+      for %{waiters: waiters} <- [%{waiters: state.sync_waiters} | :queue.to_list(state.syncing)],
+          {from, _reply} <- waiters,
+          do: from
 
     Metrics.put(state.metrics, :wal_seq, floor - 1)
     state = RemoteGate.reset(Admission.unsynced_credit(state), floor - 1)
@@ -367,7 +367,10 @@ defmodule Flezha.State.WalWriter.Epoch do
         pending_outbox: :queue.filter(&(&1.seq < floor), state.pending_outbox)
     }
 
-    disk_refused(state, reason)
+    # Answered once the refusal is logged, so a caller reading the answer finds its cause.
+    state = disk_refused(state, reason)
+    Enum.each(waiters, &GenServer.reply(&1, {:error, {:wal_writer_unavailable, reason}}))
+    state
   end
 
   # The log refused a write or a sync. After an append, the records before it

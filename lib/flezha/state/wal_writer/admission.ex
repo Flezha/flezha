@@ -2,10 +2,11 @@ defmodule Flezha.State.WalWriter.Admission do
   @moduledoc """
   What the writer lets in, and what it tells the sender about it.
 
-  Four decisions over one writer struct: the hard in-memory bound and the shed
+  Five decisions over one writer struct: the hard in-memory bound and the shed
   that answers it, the soft-watermark back-pressure signal, the per-session
-  credit attribution a durable drain releases, and the bounds themselves,
-  resolved once at boot. A shed is the last resort — a conformant
+  credit attribution a durable drain releases, the header index a keyed append
+  is answered from as a duplicate, and the bounds themselves, resolved once at
+  boot. A shed is the last resort — a conformant
   credit-speaking sender can never reach it, so one is a protocol anomaly
   rather than back-pressure. It also settles a sync (`synced/2`): the credit it
   drains and the callers it answers.
@@ -17,7 +18,7 @@ defmodule Flezha.State.WalWriter.Admission do
 
   alias Flezha.Config.Durations
   alias Flezha.Convergence.Facts
-  alias Flezha.State.{Commands, Metrics, PersistenceResolver}
+  alias Flezha.State.{CellLog, Commands, Metrics, PersistenceResolver}
   alias Flezha.State.Replica.Sender
   alias Flezha.State.WalWriter.{RemoteGate, Settlement, State}
 
@@ -202,6 +203,34 @@ defmodule Flezha.State.WalWriter.Admission do
       state.outbox_awaiting == %{} and RemoteGate.idle?(state) and
       message_queue_len() == 0
   end
+
+  @doc """
+  `header => seq` for every record in the log, built once per writer lifetime
+  by the first keyed append. The log is the set a keyed log dedups against: a
+  prefix cut trims it, a rewind drops it for a rebuild.
+  """
+  def ensure_header_index(%{header_index: nil} = state) do
+    # The boot read this Cell's tail before any append reached it, so a
+    # refused record here is impossible, not a case.
+    {:ok, index} =
+      CellLog.fold(state.cell_id, %{}, fn {seq, header, _}, acc ->
+        {:cont, Map.put(acc, header, seq)}
+      end)
+
+    %{state | header_index: index}
+  end
+
+  def ensure_header_index(state), do: state
+
+  def note_header(%{header_index: nil} = state, _header, _seq), do: state
+
+  def note_header(state, header, seq),
+    do: %{state | header_index: Map.put(state.header_index, header, seq)}
+
+  def trim_header_index(%{header_index: nil} = state, _seq), do: state
+
+  def trim_header_index(state, seq),
+    do: %{state | header_index: Map.reject(state.header_index, fn {_, s} -> s <= seq end)}
 
   @doc "Move the credit of the batches asked of the stripe back to the credit pending."
   @spec unsynced_credit(State.t()) :: State.t()

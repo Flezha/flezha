@@ -470,7 +470,9 @@ window is `PersistenceResolver.credit_window_bytes/2` (`:wal_high_watermark_byte
 the namespace's `max_mailbox_bytes_total` quota), the low
 watermark `:credit_low_watermark_bytes` (default half the window, kept by the controller and never
 sent), the `stream_id` an opaque
-session minted per attach. The SDK answers `CreditWindowAck`; from then on:
+session minted per attach. The SDK answers `CreditWindowAck`, naming the bytes it shipped
+un-metered before it armed; the channel admits that many more without a debit (`:arming`), and
+from then on:
 
 - **Debit on receipt** — every frame's wire size passes `CreditLedger.admit/2`; a frame arriving on
   an empty buffer is always admitted, even past the window (single-frame overshoot).

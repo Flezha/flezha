@@ -388,3 +388,23 @@ fn stale_broken_pipes_age_out_of_window() {
     std::env::remove_var(ENV_FLOOD_WINDOW_MS);
     reset_state();
 }
+
+// fails when: a Cell record replayed onto a fresh stream is left out of the
+// next ack, so the controller debits it although this side never did. Other
+// tests may meter through the process window meanwhile, hence at least.
+#[test]
+fn a_replayed_cell_record_counts_toward_the_next_ack() {
+    let _g = super::test_guard();
+    reset_state();
+    crate::credit::global().disarm();
+
+    send(PID, vec![0u8; 4096]);
+    let (sink, seen) = recording_sink(Arc::new(AtomicBool::new(false)));
+    install_global_sink(sink);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+
+    let shipped = crate::credit::global().arm("s".to_string(), 1 << 20);
+    crate::credit::global().disarm();
+    assert!(shipped >= 4096, "replayed bytes are named: {shipped}");
+    reset_state();
+}

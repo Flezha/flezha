@@ -20,6 +20,7 @@ defmodule Flezha.State.WalWriter.Boot do
     Lineage,
     Metrics,
     Paths,
+    RawFile,
     Snapshot,
     TaskJournal,
     WriterRegistry
@@ -92,9 +93,9 @@ defmodule Flezha.State.WalWriter.Boot do
     state = %{state | commit_unit: unit, remote: RemoteGate.new(cell_id, unit)}
 
     # The Cell's directory holds its snapshots and side files, and marks the
-    # class held. A delete running under `mkdir_p` makes it answer `:enotdir`
-    # (a level it found existing was gone when it looked again) or `:enoent`.
-    with :ok <- File.mkdir_p(Paths.state_dir(cell_id)),
+    # class held. A delete running under it makes it answer `:enotdir` (a
+    # level it found existing was gone when it looked again) or `:enoent`.
+    with :ok <- RawFile.make_dir(Paths.state_dir(cell_id)),
          :ok <- CellLog.Files.import_wals([{cell_id, Paths.wal_path(cell_id)}]),
          {:ok, tail} <- CellLog.tail(cell_id) do
       {_low, last_seq, bytes, _end} = tail || {nil, -1, 0, nil}

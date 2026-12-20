@@ -1583,7 +1583,7 @@ and drops it — its send path is already bounded by the mailbox policies.
 
 `CreditWindowInit { stream_id, window_bytes }` offers an opaque
 credit-session id, fresh per attach, and the stream's un-fsynced byte budget;
-the runner answers `CreditWindowAck { stream_id }` as `raw_data`, and the
+the runner answers `CreditWindowAck { stream_id, unmetered_bytes }` as `raw_data`, and the
 controller then returns credit as `CreditGrant { stream_id, bytes }`
 ([`runner_commands.proto`](../../../crates/protobufs/runner_commands.proto)). Field 3 of `CreditWindowInit` is reserved:
 the low watermark grants are batched on is the controller's own.
@@ -1594,7 +1594,13 @@ quota while authorization is enforced; `:credit_low_watermark_bytes`, default
 half the window). The runner arms the
 window and returns `CreditWindowAck` echoing `stream_id` as `raw_data`; on
 that ack the controller marks the session credit-speaking, stops sending
-`CellMailboxStatus` and enforces the per-stream byte ledger. An SDK that
+`CellMailboxStatus` and enforces the per-stream byte ledger.
+`unmetered_bytes` names the `cell_state_change` and `cell_effect_record`
+bytes the runner shipped on this attach before it armed the window, replayed
+held frames included. The controller admits that many bytes without debiting
+them, since those frames can still be in flight on the state stream when the
+ack arrives on the control stream. An SDK that leaves it 0 can be shed once
+the window fills. An SDK that
 does not recognise the variant never acks; the offer times out after 10 s and
 the session keeps the legacy behaviour. `FLEZHA_CREDIT_FLOW_CONTROL=false`
 skips the offer entirely.

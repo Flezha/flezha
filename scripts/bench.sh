@@ -57,6 +57,7 @@ SHAPE=""
 POOL_SIZES=""
 NUM_RELAYS=100
 MESSAGES_PER_RELAY=100
+CELLS=""
 WARMUP=""
 VIA=""
 LATENCY=""
@@ -87,6 +88,10 @@ Options:
   -n, --num-relays <N>               Relay count for regression shape (default: 100)
   -m, --messages-per-relay <N>       Messages per relay for regression shape
                                      (default: 100)
+      --cells <N>                    Keys, and so Cells, per relay for the
+                                     keyed shapes dynamic, tier and sleeping
+                                     (default: 8); a relay's messages go to
+                                     its Cells in turn
   -w, --warmup <N>                   Untimed warmup messages per relay before
                                      the measured phase (default: 10, 0 disables)
       --via <cast|host_inject>       How inputs reach a relay (default: cast);
@@ -112,11 +117,16 @@ Options:
 
 Environment:
   FLEZHA_BENCH_LOG        Logger level for the run (default: warning)
+  FLEZHA_AUTHZ_ENABLED    Defaults to `false` here; `true` measures with
+                          authn/authz and namespace quotas on
   FLEZHA_BENCH_SKIP_BUILD 1 skips the runtime's bench build; the run warns
   FLEZHA_DURABILITY_BACKEND  Defaults to `none` here; --durability sets it
 
 Every run writes local_dev/bench/reports/bench-<runtime>-<shape>-<run_id>.json, which
-carries the header, the warnings and every metric. It is what CI reads.
+carries the header, the warnings and every metric.
+
+Every run boots on fresh state under storage/app/bench/run-<time>-<pid>/,
+removed when the run ends, Ctrl-C included.
 
 Switching combinations are independent:
   -r picks the SDK (rust or java)
@@ -133,6 +143,7 @@ while [[ $# -gt 0 ]]; do
         --pool-sizes)         POOL_SIZES="$2"; shift 2 ;;
         -n|--num-relays)      NUM_RELAYS="$2"; shift 2 ;;
         -m|--messages-per-relay) MESSAGES_PER_RELAY="$2"; shift 2 ;;
+        --cells)              CELLS="$2"; shift 2 ;;
         -w|--warmup)          WARMUP="$2"; shift 2 ;;
         --via)                VIA="$2"; shift 2 ;;
         --latency)            LATENCY=1; shift ;;
@@ -170,6 +181,7 @@ require_positive_int() {
 }
 require_positive_int --rate "$RATE"
 require_positive_int --payload-bytes "$PAYLOAD_BYTES"
+require_positive_int --cells "$CELLS"
 if [[ -n "$DURABILITY" ]]; then
     case "$DURABILITY" in none|local_path|postgres|s3) ;; *)
         echo "Error: --durability must be one of: none local_path postgres s3 — got '$DURABILITY'"; exit 1 ;;
@@ -183,6 +195,7 @@ ARGS=(--runtime "$RUNTIME")
 [[ -n "$LATENCY" ]] && ARGS+=(--latency)
 [[ -n "$RATE" ]] && ARGS+=(--rate "$RATE")
 [[ -n "$PAYLOAD_BYTES" ]] && ARGS+=(--payload-bytes "$PAYLOAD_BYTES")
+[[ -n "$CELLS" ]] && ARGS+=(--cells "$CELLS")
 [[ -n "$STRICT" ]] && ARGS+=(--strict)
 
 if [[ "$SHAPE" == "cell" ]]; then
@@ -201,20 +214,29 @@ if [[ -n "$DURABILITY" ]]; then
 else
     export FLEZHA_DURABILITY_BACKEND="${FLEZHA_DURABILITY_BACKEND:-none}"
 fi
-# A `local_path` store with no root gets one the bench owns, which the run
-# clears before it boots. A root the user set is never cleared, so an
-# ownership mark inherited from the environment is dropped first.
+# Every run boots on a root of its own, removed on exit, so no run starts on
+# what an earlier or interrupted one left: its relays, the records in the
+# shared Cell logs, plugin packages. A root the user set is used as is and kept.
+RUN_ROOT="storage/app/bench/run-$(date +%Y%m%dT%H%M%S)-$$"
+# A `local_path` store with no root gets one the bench owns. A root the user
+# set is never cleared, so an ownership mark inherited from the environment is
+# dropped first.
 unset FLEZHA_BENCH_DURABILITY_OWNED
 if [[ "$FLEZHA_DURABILITY_BACKEND" == "local_path" && -z "${FLEZHA_DURABILITY_PATH:-}" ]]; then
-    export FLEZHA_DURABILITY_PATH="storage/app/bench/durability"
+    export FLEZHA_DURABILITY_PATH="$RUN_ROOT/durability"
     export FLEZHA_BENCH_DURABILITY_OWNED=1
 fi
-# The run boots its own controller state, so a dev controller already running
-# from this checkout neither holds the state lock against it nor hands it its
-# declared relays and installed plugin packages.
-export FLEZHA_STATE_DIR="${FLEZHA_STATE_DIR:-storage/app/bench/state}"
-export FLEZHA_PROCESS_HUB_REGISTRY_ROOT="${FLEZHA_PROCESS_HUB_REGISTRY_ROOT:-storage/app/bench/process_hub}"
-export FLEZHA_PLUGIN_ROOT="${FLEZHA_PLUGIN_ROOT:-storage/app/bench/plugins}"
+# A dev controller running from this checkout neither holds the state lock
+# against the run nor hands it its declared relays and installed plugins.
+for var in FLEZHA_STATE_DIR FLEZHA_PROCESS_HUB_REGISTRY_ROOT FLEZHA_PLUGIN_ROOT; do
+    [[ -n "${!var:-}" ]] && echo "Note: $var=${!var} comes from your environment; this run uses and keeps it."
+done
+export FLEZHA_STATE_DIR="${FLEZHA_STATE_DIR:-$RUN_ROOT/state}"
+export FLEZHA_PROCESS_HUB_REGISTRY_ROOT="${FLEZHA_PROCESS_HUB_REGISTRY_ROOT:-$RUN_ROOT/process_hub}"
+export FLEZHA_PLUGIN_ROOT="${FLEZHA_PLUGIN_ROOT:-$RUN_ROOT/plugins}"
+# The run's controller is disposable and trusts its callers, so starting a
+# thousand relays does not queue on namespace quota bookkeeping.
+export FLEZHA_AUTHZ_ENABLED="${FLEZHA_AUTHZ_ENABLED:-false}"
 
 # Each CPU's governor is recorded and put back on every exit, a failed or
 # interrupted run included. Nothing is changed until every check has passed.
@@ -224,7 +246,7 @@ declare -A SAVED_GOVERNORS=()
 SUDO_KEEPALIVE=""
 
 # shellcheck disable=SC2329 # run by the EXIT trap
-restore_governors() {
+on_exit() {
     local governor
     if [[ -n "$SUDO_KEEPALIVE" ]]; then
         pkill -P "$SUDO_KEEPALIVE" sleep 2>/dev/null || true
@@ -234,7 +256,11 @@ restore_governors() {
         sudo -n cpupower -c "${SAVED_GOVERNORS[$governor]}" frequency-set -g "$governor" >/dev/null ||
             echo "Warning: could not restore cpus ${SAVED_GOVERNORS[$governor]} to $governor" >&2
     done
+    rm -rf -- "$RUN_ROOT"
 }
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if [[ -n "$GOVERNOR" ]]; then
     if [[ ! -r "${GOVERNOR_FILES[0]}" ]]; then
@@ -256,9 +282,6 @@ if [[ -n "$GOVERNOR" ]]; then
         cpu="${file#/sys/devices/system/cpu/cpu}"
         SAVED_GOVERNORS[$governor]+="${SAVED_GOVERNORS[$governor]:+,}${cpu%%/*}"
     done
-    trap restore_governors EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
 
     # A build and a long run can outlast sudo's credential cache; the restore
     # on exit needs it still valid.
@@ -272,7 +295,7 @@ if [[ -n "$GOVERNOR" ]]; then
     done
 fi
 
-# Not `exec`: the governor trap has to run after mix exits.
+# Not `exec`: the exit trap has to run after mix exits.
 status=0
 mix bench "${ARGS[@]}" || status=$?
 exit "$status"

@@ -27,8 +27,8 @@ defmodule FlezhaTest.Runner.StreamChannelCreditTest do
   setup :set_mimic_global_until_exit
 
   # Stub SDK control unit: answers the controller's CreditWindowInit offer
-  # the way a credit-speaking (:ack), broken (:wrong_session) or pre-credit
-  # (:no_reply) SDK would.
+  # the way a credit-speaking (:ack, or `{:ack, bytes}` naming what it shipped
+  # before arming), broken (:wrong_session) or pre-credit (:no_reply) SDK would.
   defmodule StubControlUnit do
     use GenServer
 
@@ -51,8 +51,14 @@ defmodule FlezhaTest.Runner.StreamChannelCreditTest do
           {:reply, {:error, :timeout}, state}
 
         mode ->
-          session = if mode == :ack, do: init.stream_id, else: "stale-session"
-          ack = %RunnerCommands.CreditWindowAck{stream_id: session}
+          {session, unmetered} =
+            case mode do
+              :ack -> {init.stream_id, 0}
+              {:ack, bytes} -> {init.stream_id, bytes}
+              :wrong_session -> {"stale-session", 0}
+            end
+
+          ack = %RunnerCommands.CreditWindowAck{stream_id: session, unmetered_bytes: unmetered}
           {:ok, iodata, _} = Protox.encode(ack)
           {:reply, {:ok, IO.iodata_to_binary(iodata)}, state}
       end
@@ -105,9 +111,11 @@ defmodule FlezhaTest.Runner.StreamChannelCreditTest do
 
   defp writer_pid(cell_id), do: wait_for_writer(cell_id, 2_000)
 
-  defp establish_credit(ctx) do
-    start_stub_control_unit(ctx.runner_id, :ack)
-    :ok = push_frame(ctx.channel, state_change_frame(ctx.class, "k1", 0, "handshake-trigger"))
+  defp handshake_trigger(ctx), do: state_change_frame(ctx.class, "k1", 0, "handshake-trigger")
+
+  defp establish_credit(ctx, mode \\ :ack) do
+    start_stub_control_unit(ctx.runner_id, mode)
+    :ok = push_frame(ctx.channel, handshake_trigger(ctx))
     assert_receive {:init_offered, init}, 2_000
     await(fn -> counter(ctx.runner_id, ctx.name, :credit_active) == 1 end)
     init
@@ -245,6 +253,33 @@ defmodule FlezhaTest.Runner.StreamChannelCreditTest do
       metrics = Metrics.for_cell({ctx.class, "op1", "k1"})
       assert Metrics.get(metrics, :wal_shed_total) == 0
       assert WalWriter.last_persisted_seq(writer) == 20
+    end
+  end
+
+  describe "frames the sender shipped before it armed" do
+    # fails when: the controller debits frames the runner sent before adopting
+    # the window, so the runner's credit runs ahead of the ledger and a
+    # conformant sender is shed as an overrun.
+    test "arrive after the ack un-debited, and the ledger counts from the next frame", ctx do
+      Application.put_env(:flezha, :wal_high_watermark_bytes, 200)
+
+      f1 = state_change_frame(ctx.class, "k1", 1, String.duplicate("a", 150))
+      f2 = state_change_frame(ctx.class, "k1", 2, String.duplicate("b", 150))
+      f3 = state_change_frame(ctx.class, "k1", 3, String.duplicate("c", 150))
+      shipped = byte_size(handshake_trigger(ctx)) + byte_size(f1) + byte_size(f2)
+
+      establish_credit(ctx, {:ack, shipped})
+      :ok = push_frame(ctx.channel, f1)
+      :ok = push_frame(ctx.channel, f2)
+      assert counters_row(ctx.runner_id, ctx.name).credit_overrun_total == 0
+
+      writer = writer_pid({ctx.class, "op1", "k1"})
+      await(fn -> WalWriter.last_persisted_seq(writer) == 2 end)
+      assert %{debited: 0, unmetered: 0} = :sys.get_state(ctx.channel).credit
+
+      :ok = push_frame(ctx.channel, f3)
+      f3_size = byte_size(f3)
+      assert %{debited: ^f3_size} = :sys.get_state(ctx.channel).credit
     end
   end
 

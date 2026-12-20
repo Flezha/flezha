@@ -757,6 +757,11 @@ pub struct CreditWindowInit {
 pub struct CreditWindowAck {
     #[prost(string, tag = "1")]
     pub stream_id: ::prost::alloc::string::String,
+    /// Credit-metered bytes the SDK shipped on this attach before it adopted
+    /// the window: the controller admits that many more without debiting them,
+    /// so both ledgers start from the same frames. Absent (0) from older SDKs.
+    #[prost(uint64, tag = "2")]
+    pub unmetered_bytes: u64,
 }
 /// Controller -> SDK. Replenishes `bytes` of send credit for the session
 /// identified by `stream_id`. Minted only when appended state becomes durable

@@ -405,7 +405,7 @@ defmodule Mix.Tasks.Bench do
         tally: tally
       })
 
-    print_results(metrics, warmup, inputs)
+    print_results(metrics, warmup, inputs, shape)
 
     RelayManager.stop_all_relays(namespace)
 
@@ -532,6 +532,7 @@ defmodule Mix.Tasks.Bench do
     total = length(relay_infos) * messages_per_relay
     expected = expected_responses(shape, total)
     persisted_before = Tally.persisted(relay_ids)
+
     tally = tally && %{tally | foreign: 0, duplicates: 0}
 
     send_all = fn -> Inputs.send(inputs, relay_infos, shape, messages_per_relay, base) end
@@ -613,7 +614,7 @@ defmodule Mix.Tasks.Bench do
   # Both windows are reported, each labelled with what it measures: they differ
   # by the send window and are not interchangeable, and only the label says
   # which one a quoted figure came from.
-  defp print_results(m, warmup, inputs) do
+  defp print_results(m, warmup, inputs, shape) do
     IO.puts("")
 
     Report.section(
@@ -644,7 +645,7 @@ defmodule Mix.Tasks.Bench do
     )
 
     latency_section(m[:latency_ms], inputs)
-    persisted_section(m.persisted)
+    persisted_section(m.persisted, shape)
   end
 
   defp second_window(m) do
@@ -673,19 +674,25 @@ defmodule Mix.Tasks.Bench do
   # A shape whose outputs do not wait on its writes can persist after the window
   # closes, so the label names the window.
   @persisted_title "persisted (within the measured window)"
+  @answers_before_saving [:dynamic, :sleeping, :timer]
 
-  defp persisted_section(%{changes: 0, bytes: 0, fsyncs: 0}),
-    do: Report.section(@persisted_title, "nothing persisted")
+  defp persisted_section(p, shape) do
+    body =
+      if p == %{changes: 0, bytes: 0, fsyncs: 0},
+        do: "nothing persisted",
+        else:
+          Report.kv([
+            {"changes", Report.rate(p.changes)},
+            {"bytes", Report.bytes(p.bytes)},
+            {"fsyncs", Report.rate(p.fsyncs)}
+          ])
 
-  defp persisted_section(p) do
-    Report.section(
-      @persisted_title,
-      Report.kv([
-        {"changes", Report.rate(p.changes)},
-        {"bytes", Report.bytes(p.bytes)},
-        {"fsyncs", Report.rate(p.fsyncs)}
-      ])
-    )
+    note =
+      if shape in @answers_before_saving,
+        do: "\n#{shape} answers before it saves: the rest is saved after the window",
+        else: ""
+
+    Report.section(@persisted_title, body <> note)
   end
 
   defp phases_section(m, warmup) do

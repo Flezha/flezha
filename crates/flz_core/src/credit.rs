@@ -51,6 +51,20 @@ struct WindowState {
     session: Option<String>,
     window_bytes: u64,
     available: i64,
+    /// Bytes shipped un-metered since the last disarm; the ack names them so
+    /// the controller does not debit what this side never did.
+    unmetered: u64,
+}
+
+impl WindowState {
+    /// Account a shipped frame: debited against an adopted window, else
+    /// counted as un-metered.
+    fn take(&mut self, frame_len: usize) {
+        match self.session {
+            Some(_) => self.available -= frame_len as i64,
+            None => self.unmetered += frame_len as u64,
+        }
+    }
 }
 
 pub struct CreditWindow {
@@ -72,8 +86,9 @@ impl CreditWindow {
         }
     }
 
-    /// Adopt an offered window, replacing any session. Never blocks.
-    pub fn arm(&self, session: String, window_bytes: u64) {
+    /// Adopt an offered window, replacing any session; the bytes shipped
+    /// un-metered before it, for the ack. Never blocks.
+    pub fn arm(&self, session: String, window_bytes: u64) -> u64 {
         let mut st = self.state.lock().expect("credit window mutex poisoned");
         tracing::info!(
             target: "flezha::credit",
@@ -84,8 +99,10 @@ impl CreditWindow {
         st.session = Some(session);
         st.window_bytes = window_bytes;
         st.available = window_bytes as i64;
+        let unmetered = std::mem::take(&mut st.unmetered);
         drop(st);
         self.cond.notify_all();
+        unmetered
     }
 
     /// Drop the session; parked senders proceed un-metered until the next
@@ -132,12 +149,15 @@ impl CreditWindow {
         let mut warned = false;
         loop {
             match st.session {
-                None => return,
+                None => {
+                    st.take(frame_len);
+                    return;
+                }
                 Some(_) => {
                     // Full-window overshoot: a frame larger than the whole
                     // window sends when nothing is outstanding.
                     if st.available >= need || st.available >= st.window_bytes as i64 {
-                        st.available -= need;
+                        st.take(frame_len);
                         if parked_since.is_some() {
                             tracing::debug!(
                                 target: "flezha::credit",
@@ -168,6 +188,14 @@ impl CreditWindow {
                 }
             }
         }
+    }
+
+    /// Account a frame shipped without waiting for room, as a replay is.
+    pub fn charge(&self, frame_len: usize) {
+        self.state
+            .lock()
+            .expect("credit window mutex poisoned")
+            .take(frame_len);
     }
 
     /// Wait at most `wait` for the window to have room, or for there to be no
@@ -311,6 +339,30 @@ mod tests {
             100,
             "grant for the dead session is void"
         );
+    }
+
+    // fails when: the ack names none of the bytes shipped before the window,
+    // so the controller debits frames this side never did and sheds a
+    // conformant sender once the window fills.
+    #[test]
+    fn arm_names_the_bytes_shipped_unmetered_since_the_disarm() {
+        let w = CreditWindow::new();
+        w.acquire(100);
+        w.charge(50);
+        assert_eq!(w.arm("s1".to_string(), 1_000), 150);
+
+        w.acquire(10);
+        w.charge(20);
+        assert_eq!(w.available_bytes(), 970, "an armed window debits both");
+        assert_eq!(
+            w.arm("s2".to_string(), 1_000),
+            0,
+            "nothing un-metered since"
+        );
+
+        w.disarm();
+        w.acquire(30);
+        assert_eq!(w.arm("s3".to_string(), 1_000), 30);
     }
 
     #[test]

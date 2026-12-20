@@ -51,13 +51,14 @@ environment and forwards them.
 | `-s` / `--shape`                   | `regression` (default), `cell`, `dynamic`, `tier`, `sleeping`, `timer`, `send` | The workload (below). `cell` ignores `-n`/`-m`.                                                                                                                                                                                                                               |
 | `-n` / `--num-relays`          | int (default 100)                           | Relay count, `regression` and `dynamic`.                                                                                                                                                                                                                                |
 | `-m` / `--messages-per-relay`  | int (default 100)                           | Messages per relay, `regression` and `dynamic`.                                                                                                                                                                                                                         |
+| `--cells`                          | int (default 8)                             | Keys, and so Cells, per relay for the keyed shapes `dynamic`, `tier` and `sleeping`; a relay's messages go to its Cells in turn. |
 | `--pool-sizes`                     | comma list (default `1,8`)                  | Worker-pool sizes to sweep, `cell` only; each spawns fresh runners with `FLEZHA_WORKER_POOL_SIZE=<N>`.                                                                                                                                                                     |
 | `-w` / `--warmup`                  | int (default 10, `0` disables)              | Untimed messages per relay drained before the measured phase, so runner cold start (class loading, JIT, lazy codec init) stays out of the numbers.                                                                                                                      |
 | `--via`                            | `cast` (default), `host_inject`             | How each input reaches its relay: an `{:io_in, ...}` cast, or `Flezha.Plugin.Host.inject/5` in `:verdict` mode with a `flz.msg_id`, the path a plugin source takes (one caller per relay). |
 | `--latency`                        | flag                                        | Stamps each input with its seq and send time and reports p50 / p95 / p99 / p99.9 / max over the outputs that carry the stamp back. The inputs then go out from a sender process of their own. See [Latency](#latency). |
 | `--rate`                           | int, inputs/s in total                      | Paces the send round-robin over the relays instead of one burst. Needs `--via cast`; not for `cell`. A run whose end-to-end window ends more than 5 % (and 5 ms) past the schedule is a warning: its sender or its drain fell behind, so its latency is queueing. |
 | `--payload-bytes`                  | int                                         | Pads every input to exactly N bytes, key prefix and stamp included. Below the unpadded input it is refused with the minimum; not for `sleeping`. |
-| `--durability` (script only)       | `none` (default), `local_path`, `postgres`, `s3` | Sets `FLEZHA_DURABILITY_BACKEND`. `local_path` with no `FLEZHA_DURABILITY_PATH` uses `storage/app/bench/durability`, a store the bench owns (`FLEZHA_BENCH_DURABILITY_OWNED=1`) and clears before each run. `postgres` and `s3` read their `FLEZHA_DURABILITY_*` settings and are never cleared. |
+| `--durability` (script only)       | `none` (default), `local_path`, `postgres`, `s3` | Sets `FLEZHA_DURABILITY_BACKEND`. `local_path` with no `FLEZHA_DURABILITY_PATH` uses `durability/` in the run's own root, a store the bench owns (`FLEZHA_BENCH_DURABILITY_OWNED=1`). `postgres` and `s3` read their `FLEZHA_DURABILITY_*` settings and are never cleared. |
 | `--strict`                         | flag                                        | Refuses to measure when a box or build warning holds. See [Preflight warnings](#preflight-warnings). |
 | `--governor` (script only)         | a governor the CPU offers                   | Switches every CPU to it for the run with `sudo -n cpupower` and restores each CPU's governor on exit, Ctrl-C included, refreshing the credential meanwhile. Needs `cpupower` and a cached credential (`sudo -v`). |
 
@@ -65,11 +66,15 @@ Runner placement: the Rust runtime reuses runners already connected in the
 `default` namespace, otherwise (and always for every other runtime) two runners
 are spawned into the scratch namespace `bench`, which the task wipes
 (`<state root>/bench`, `<process hub root>/bench_hub`) before the
-controller boots. `scripts/bench.sh` gives the run its own state root,
-process hub root and plugin root under `storage/app/bench/` (each overridable
-through `FLEZHA_STATE_DIR`, `FLEZHA_PROCESS_HUB_REGISTRY_ROOT`,
-`FLEZHA_PLUGIN_ROOT`), so a dev controller running from the same checkout
-neither locks the bench out nor hands it its relays and plugin packages. A Rust runner binary is built on demand; build
+controller boots. `scripts/bench.sh` gives every run a fresh root,
+`storage/app/bench/run-<time>-<pid>/`, holding its state, process hub and
+plugin roots (each overridable through `FLEZHA_STATE_DIR`,
+`FLEZHA_PROCESS_HUB_REGISTRY_ROOT`, `FLEZHA_PLUGIN_ROOT`), and removes it when
+the run ends, Ctrl-C included. No run starts on what an earlier one left, and a
+dev controller running from the same checkout neither locks the bench out nor
+hands it its relays and plugin packages. The script also turns authn/authz off
+(`FLEZHA_AUTHZ_ENABLED=false` unless set), so a thousand relays starting at
+once do not queue on namespace quota bookkeeping. A Rust runner binary is built on demand; build
 `cargo build -p rust_runner --release` first for representative numbers.
 
 ## What a run prints
@@ -160,7 +165,8 @@ the measured window, read from the state layer's per-Cell counters before the
 send and after the drain and summed over the run's relays. Only `tier`, whose
 outputs wait on their writes, persists inside that window in full; `dynamic`,
 `sleeping` and `timer` keep state but write it on their own schedule, so part
-or all of it lands after the window and is not counted. The default
+or all of it lands after the window and is not counted; the report says so
+under the section for those shapes. The default
 `regression` relay keeps no state, so it reads `nothing persisted` whatever the
 durability backend; a durability figure needs a shape that keeps state, such
 as `tier`.

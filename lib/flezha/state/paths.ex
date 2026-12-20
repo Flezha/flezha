@@ -20,7 +20,7 @@ defmodule Flezha.State.Paths do
   """
 
   alias Flezha.Layout.Table, as: Layout
-  alias Flezha.State.{CellLog, Durable, Ref}
+  alias Flezha.State.{CellLog, Durable, RawFile, Ref}
 
   @type cell_id ::
           {relay_class :: binary(), tasklet_id :: binary(), cell_key :: binary()}
@@ -347,7 +347,7 @@ defmodule Flezha.State.Paths do
   @spec snapshot_paths(cell_id()) :: [{non_neg_integer(), binary()}]
   def snapshot_paths({_, _, cell_key} = pid) do
     dir = state_dir(pid)
-    snaps = for name <- list_dir(dir), seq = snapshot_seq(cell_key, name), do: {seq, name}
+    snaps = for name <- RawFile.list_dir(dir), seq = snapshot_seq(cell_key, name), do: {seq, name}
 
     snaps
     |> Enum.sort_by(&elem(&1, 0))
@@ -548,7 +548,7 @@ defmodule Flezha.State.Paths do
   # `.wal` an older build left are in its directory.
   defp cells_in(relay_class, class_dir) do
     on_disk =
-      for tasklet_id <- list_dir(class_dir),
+      for tasklet_id <- RawFile.list_dir(class_dir),
           cell_key <- cell_keys_in(Path.join(class_dir, tasklet_id)),
           do: {relay_class, tasklet_id, cell_key}
 
@@ -589,7 +589,7 @@ defmodule Flezha.State.Paths do
 
   defp scan(dir) do
     dir
-    |> list_dir()
+    |> RawFile.list_dir()
     |> Enum.reduce(%{wal_files: [], snapshot_files: [], side_files: []}, fn name, acc ->
       cond do
         Durable.in_progress?(name) ->
@@ -648,7 +648,9 @@ defmodule Flezha.State.Paths do
   """
   @spec namespaces() :: [binary()]
   def namespaces() do
-    state_root() |> list_dir() |> Enum.filter(&(&1 != "_log" and File.dir?(namespace_dir(&1))))
+    state_root()
+    |> RawFile.list_dir()
+    |> Enum.filter(&(&1 != "_log" and File.dir?(namespace_dir(&1))))
   end
 
   @doc """
@@ -684,7 +686,7 @@ defmodule Flezha.State.Paths do
   # Every name directly under a namespace directory, with its namespace.
   defp namespace_entries() do
     for namespace <- namespaces(),
-        name <- list_dir(namespace_dir(namespace)),
+        name <- RawFile.list_dir(namespace_dir(namespace)),
         do: {name, namespace}
   end
 
@@ -733,11 +735,11 @@ defmodule Flezha.State.Paths do
 
   # Where the directory's existence is the signal that a Cell is alive, the
   # install must fail with `:enoent` rather than resurrect a removed one.
-  defp ensure_dir(path, true), do: File.mkdir_p(Path.dirname(path))
+  defp ensure_dir(path, true), do: RawFile.make_dir(Path.dirname(path))
   defp ensure_dir(_path, false), do: :ok
 
   defp rename_or_discard(in_progress, path, durability) do
-    case File.rename(in_progress, path) do
+    case RawFile.rename(in_progress, path) do
       :ok -> sync_dir(path, durability)
       {:error, _} = err -> discard_install(in_progress, err)
     end
@@ -784,12 +786,5 @@ defmodule Flezha.State.Paths do
     %{wal_files: w, snapshot_files: s, side_files: o} = scan(dir)
     keys = Enum.map(w, &elem(&1, 0)) ++ Enum.map(s, &elem(&1, 0)) ++ Enum.map(o, &elem(&1, 0))
     Enum.uniq(keys)
-  end
-
-  defp list_dir(dir) do
-    case File.ls(dir) do
-      {:ok, names} -> names
-      {:error, _} -> []
-    end
   end
 end

@@ -426,13 +426,26 @@ fn install(send_fn: SendFrameFn, discards: bool) {
 
 /// One held frame back onto the wire; `false` when the fresh stream refused
 /// it. A framed entry rides the live secondary, which an install wires before
-/// the sink — the only lock taken while `STATE` is held, and no path takes the
-/// two the other way round.
+/// the sink. That lock and the credit window's are the only ones taken while
+/// `STATE` is held, and no path takes either the other way round.
 fn replay_held(send_fn: &SendFrameFn, entry: &Pending) -> bool {
     match entry {
-        Pending::Record { payload_id, frame } => send_fn(payload_id, frame).is_ok(),
+        Pending::Record { payload_id, frame } => {
+            let sent = send_fn(payload_id, frame).is_ok();
+            // A held Cell record was metered against the window of the attach
+            // that refused it; the fresh one must count it again.
+            if sent && is_cell_record(payload_id) {
+                crate::credit::global().charge(frame.len());
+            }
+            sent
+        }
         Pending::Framed(frame) => send_oneshot(frame),
     }
+}
+
+/// The frames the flusher meters against the credit window.
+fn is_cell_record(payload_id: &str) -> bool {
+    payload_id == CELL_STATE_CHANGE_PAYLOAD_ID || payload_id == CELL_EFFECT_RECORD_PAYLOAD_ID
 }
 
 /// Ship one saga marker for a Cell: an empty body, the identity and the

@@ -168,7 +168,8 @@ defmodule Flezha.Runner.StreamChannel do
       prefix: Prefix.new(),
       # Credit-grant session for this state stream, encoded in the shape:
       # `nil` (no offer yet) -> `{:offered, %CreditLedger{}}` (handshake
-      # in flight) -> `%CreditLedger{}` (credit-speaking) or `:legacy`
+      # in flight) -> `{:arming, %CreditLedger{}}` (the sender's un-metered
+      # bytes still arriving) -> `%CreditLedger{}` (credit-speaking) or `:legacy`
       # (pre-credit SDK / nack — terminal for the attach).
       credit: nil,
       # Takeover fence: once true (a newest-wins takeover unbound this
@@ -523,7 +524,7 @@ defmodule Flezha.Runner.StreamChannel do
   # to the legacy CellMailboxStatus path. Session mismatches are stale
   # outcomes from a superseded attach and are dropped.
   def handle_info(
-        {:credit_ack, session},
+        {:credit_ack, session, unmetered},
         %{credit: {:offered, %CreditLedger{session: session} = ledger}} = state
       ) do
     Logger.info(
@@ -533,10 +534,10 @@ defmodule Flezha.Runner.StreamChannel do
 
     LivenessCounters.set_channel(state.liveness_ref, :credit_active, 1)
     Records.put_ledger_level(state, ledger)
-    {:noreply, %{state | credit: ledger}}
+    {:noreply, %{state | credit: Records.account_unmetered(:arming, ledger, unmetered)}}
   end
 
-  def handle_info({:credit_ack, _session}, state), do: {:noreply, state}
+  def handle_info({:credit_ack, _session, _unmetered}, state), do: {:noreply, state}
 
   def handle_info(
         {:credit_nack, session},

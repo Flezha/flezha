@@ -762,8 +762,10 @@ defmodule FlezhaTest.Relay.PartitionGroupRescaleTest do
         Mimic.call_original(TaskJournal, :cut, [class, opts])
       end)
 
+      # A stopped writer's name outlives it until the registry takes its exit.
       stub(WalTransfer, :move_cell, fn source_node, {:cell, {class, _, _}} = source, dest ->
-        send(parent, {:writers_at_move, class, StateSupervisor.live_writers(class)})
+        writers = Enum.filter(StateSupervisor.live_writers(class), &Process.alive?/1)
+        send(parent, {:writers_at_move, class, writers})
         Mimic.call_original(WalTransfer, :move_cell, [source_node, source, dest])
       end)
 

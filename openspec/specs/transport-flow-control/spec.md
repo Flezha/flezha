@@ -12,12 +12,17 @@ credited by the input log's watermark.
 ## Requirements
 ### Requirement: Credit window is negotiated at stream attach
 
-The controller SHALL offer credit-grant flow control to every SDK session at state-stream attach via a `CreditWindowInit{stream_id, window_bytes}` control-channel frame. The low watermark the controller batches grants on (`:credit_low_watermark_bytes`, default half the window) SHALL stay the controller's own and SHALL NOT be sent: no runner reads it. A session that acknowledges the handshake is a credit-speaking session; a session that does not acknowledge (a pre-credit SDK) SHALL receive the legacy `CellMailboxStatus` behaviour unchanged. The window SHALL be `wal_high_watermark_bytes`, capped by the namespace's mailbox quota while authorization is enforced; no per-class map SHALL override it.
+The controller SHALL offer credit-grant flow control to every SDK session at state-stream attach via a `CreditWindowInit{stream_id, window_bytes}` control-channel frame. The low watermark the controller batches grants on (`:credit_low_watermark_bytes`, default half the window) SHALL stay the controller's own and SHALL NOT be sent: no runner reads it. The acknowledgement SHALL name the credit-metered bytes the SDK shipped on that attach before it adopted the window (`unmetered_bytes`, absent meaning 0), held frames it replays after a reconnect included, and the controller SHALL admit that many bytes without a debit. A session that acknowledges the handshake is a credit-speaking session; a session that does not acknowledge (a pre-credit SDK) SHALL receive the legacy `CellMailboxStatus` behaviour unchanged. The window SHALL be `wal_high_watermark_bytes`, capped by the namespace's mailbox quota while authorization is enforced; no per-class map SHALL override it.
 
 #### Scenario: Credit-speaking session established
 
 - **WHEN** an SDK that supports credit attaches its state stream and acknowledges `CreditWindowInit`
 - **THEN** the controller marks the session credit-speaking, stops shipping `CellMailboxStatus` frames to it, and enforces the byte ledger on that stream
+
+#### Scenario: Frames shipped before the window are not debited
+
+- **WHEN** an SDK ships state frames before it adopts the window, and some of them reach the controller after its acknowledgement
+- **THEN** the acknowledgement's `unmetered_bytes` names those bytes, the controller admits that many without debiting or granting them, and its ledger and the SDK's window count the same frames from then on
 
 #### Scenario: Pre-credit SDK keeps legacy behaviour
 

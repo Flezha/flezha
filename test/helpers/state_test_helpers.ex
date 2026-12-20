@@ -556,11 +556,17 @@ defmodule Flezha.State.TestHelpers do
 
   @doc """
   Run `fun` in a fresh process and answer `{result, calls}`: every call it made
-  into `:file`, in order, as `{function, args}`. What a walk asks the file
-  server, including the `get_cwd` a relative path's expansion costs. The
-  `:file` trace pattern is node-global while `fun` runs, so another process
-  traced for calls at the same time sees `:file` calls too.
+  into `:file`, or into the `:prim_file` operations the state layer makes in
+  the caller, in order, as `{function, args}`. What a walk asks of the file
+  system, including the `get_cwd` a relative path's expansion costs. The trace
+  patterns are node-global while `fun` runs, so another process traced for
+  calls at the same time sees those calls too.
   """
+  # Not all of `:prim_file`: its exports call each other, and `:file` reaches
+  # its raw-file ones for every raw handle.
+  @traced [{:file, :_, :_}] ++
+            for(f <- [:list_dir, :read_file, :make_dir, :rename], do: {:prim_file, f, :_})
+
   @spec file_calls((-> result)) :: {result, [{atom(), list()}]} when result: term()
   def file_calls(fun) do
     parent = self()
@@ -572,7 +578,7 @@ defmodule Flezha.State.TestHelpers do
         end
       end)
 
-    _ = :erlang.trace_pattern({:file, :_, :_}, true, [:global])
+    for mfa <- @traced, do: :erlang.trace_pattern(mfa, true, [:global])
     1 = :erlang.trace(pid, true, [:call, {:tracer, parent}])
     send(pid, :go)
 
@@ -583,7 +589,7 @@ defmodule Flezha.State.TestHelpers do
           {:DOWN, ^ref, :process, ^pid, reason} -> exit(reason)
         end
       after
-        :erlang.trace_pattern({:file, :_, :_}, false, [:global])
+        for mfa <- @traced, do: :erlang.trace_pattern(mfa, false, [:global])
       end
 
     trace_ref = :erlang.trace_delivered(pid)
@@ -597,7 +603,8 @@ defmodule Flezha.State.TestHelpers do
 
   defp traced_file_calls(pid) do
     collect do
-      {:trace, ^pid, :call, {:file, function, args}} -> {function, args}
+      {:trace, ^pid, :call, {module, function, args}} when module in [:file, :prim_file] ->
+        {function, args}
     end
   end
 end

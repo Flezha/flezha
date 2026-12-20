@@ -30,9 +30,10 @@ pub(crate) fn answer_credit(stream: &FlezhaStream, payload_id: &str, message: &[
     };
     let reply = match command {
         Some(Command::CreditWindowInit(init)) => {
-            credit::global().arm(init.stream_id.clone(), init.window_bytes);
+            let unmetered_bytes = credit::global().arm(init.stream_id.clone(), init.window_bytes);
             CreditWindowAck {
                 stream_id: init.stream_id,
+                unmetered_bytes,
             }
             .encode_to_vec()
         }
