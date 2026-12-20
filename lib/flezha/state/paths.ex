@@ -316,16 +316,17 @@ defmodule Flezha.State.Paths do
         File.mkdir_p!(Path.dirname(to))
 
         case File.rename(from, to) do
-          :ok ->
-            put_claim(relay_class, namespace)
-
-          {:error, _} ->
-            # Lost an adoption race; re-resolve against the winner.
-            case current_owner(relay_class) do
-              ^namespace -> put_claim(relay_class, namespace)
-              owner -> {:error, {:namespace_conflict, relay_class, owner || "_system"}}
-            end
+          :ok -> put_claim(relay_class, namespace)
+          {:error, _} -> reclaim_after_lost_race(relay_class, namespace)
         end
+    end
+  end
+
+  # Lost an adoption race; re-resolve against the winner.
+  defp reclaim_after_lost_race(relay_class, namespace) do
+    case current_owner(relay_class) do
+      ^namespace -> put_claim(relay_class, namespace)
+      owner -> {:error, {:namespace_conflict, relay_class, owner || "_system"}}
     end
   end
 
@@ -594,44 +595,46 @@ defmodule Flezha.State.Paths do
   defp scan(dir) do
     dir
     |> RawFile.list_dir()
-    |> Enum.reduce(%{wal_files: [], snapshot_files: [], side_files: []}, fn name, acc ->
-      cond do
-        Durable.in_progress?(name) ->
-          acc
+    |> Enum.reduce(%{wal_files: [], snapshot_files: [], side_files: []}, &scan_entry(&1, &2, dir))
+  end
 
-        # The per-instance journal rides the Cell substrate but is not a
-        # Cell, so it is never shipped a `RestoreInitState`.
-        name in @reserved_files ->
-          acc
+  defp scan_entry(name, acc, dir) do
+    cond do
+      Durable.in_progress?(name) ->
+        acc
 
-        String.ends_with?(name, ".wal") ->
-          key = name |> String.trim_trailing(".wal") |> decode_cell_key()
-          %{acc | wal_files: [{key, Path.join(dir, name)} | acc.wal_files]}
+      # The per-instance journal rides the Cell substrate but is not a
+      # Cell, so it is never shipped a `RestoreInitState`.
+      name in @reserved_files ->
+        acc
 
-        suffix = Enum.find([".outbox.dedup", ".lineage"], &String.ends_with?(name, &1)) ->
-          key = name |> String.trim_trailing(suffix) |> decode_cell_key()
+      String.ends_with?(name, ".wal") ->
+        key = name |> String.trim_trailing(".wal") |> decode_cell_key()
+        %{acc | wal_files: [{key, Path.join(dir, name)} | acc.wal_files]}
 
-          # A hydration writes the dedup cache of every identity it restores,
-          # the journal's included, which is still no Cell.
-          if key in @reserved_cell_keys,
-            do: acc,
-            else: %{acc | side_files: [{key, Path.join(dir, name)} | acc.side_files]}
+      suffix = Enum.find([".outbox.dedup", ".lineage"], &String.ends_with?(name, &1)) ->
+        key = name |> String.trim_trailing(suffix) |> decode_cell_key()
 
-        true ->
-          case parse_snapshot_name(name) do
-            {:ok, encoded_key, seq} ->
-              key = decode_cell_key(encoded_key)
+        # A hydration writes the dedup cache of every identity it restores,
+        # the journal's included, which is still no Cell.
+        if key in @reserved_cell_keys,
+          do: acc,
+          else: %{acc | side_files: [{key, Path.join(dir, name)} | acc.side_files]}
 
-              %{
-                acc
-                | snapshot_files: [{key, seq, Path.join(dir, name)} | acc.snapshot_files]
-              }
+      true ->
+        add_snapshot(acc, dir, name)
+    end
+  end
 
-            :error ->
-              acc
-          end
-      end
-    end)
+  defp add_snapshot(acc, dir, name) do
+    case parse_snapshot_name(name) do
+      {:ok, encoded_key, seq} ->
+        file = {decode_cell_key(encoded_key), seq, Path.join(dir, name)}
+        %{acc | snapshot_files: [file | acc.snapshot_files]}
+
+      :error ->
+        acc
+    end
   end
 
   @doc """
