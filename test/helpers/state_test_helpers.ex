@@ -514,9 +514,12 @@ defmodule Flezha.State.TestHelpers do
 
       :sync ->
         Mimic.stub(CellLog, :sync, fn stripe, pid, tag ->
-          if fire?.(),
-            do: send(pid, {tag, {:error, :einval}}) && :ok,
-            else: Mimic.call_original(CellLog, :sync, [stripe, pid, tag])
+          if fire?.() do
+            send(pid, {tag, {:error, :einval}})
+            :ok
+          else
+            Mimic.call_original(CellLog, :sync, [stripe, pid, tag])
+          end
         end)
     end
   end
