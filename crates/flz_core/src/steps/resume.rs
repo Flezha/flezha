@@ -114,11 +114,11 @@ pub(super) fn resumed_seed(
         }
     }
     let stream = unwired_stream();
-    for node in 0..dag.len() {
+    for (node, node_parents) in dag.parents.iter().enumerate() {
         if !chain.contains(node) || committed.contains(&node) || chain.roots.contains(&node) {
             continue;
         }
-        let parents: Vec<usize> = dag.parents[node]
+        let parents: Vec<usize> = node_parents
             .iter()
             .copied()
             .filter(|p| chain.contains(*p))
