@@ -926,6 +926,7 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
   # none of this node's references — exactly what a peer holds in a real
   # deployment. Only the backend is shared.
   defp start_peer_node(peer_root, writer \\ @peer_writer) do
+    settle_shipper()
     own_root = Application.get_env(:flezha, :state_root)
     Application.put_env(:flezha, :state_root, peer_root)
     # The writer id is read once at init, so it only has to be in place across
@@ -988,6 +989,8 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
       GenServer.cast(peer, {:adopt, ctx.class})
       assert :ok = GenServer.call(peer, {:ship_now, ref})
       Enum.each(more_cells, &assert(:ok = GenServer.call(peer, {:ship_now, {:cell, &1}})))
+      # The adopt's queued ship runs while the peer's root is in place.
+      _ = :sys.get_state(peer)
     end)
 
     peer
@@ -1048,6 +1051,7 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
   # The peer's state root and writer id, so a hydration there reads an entry
   # this node wrote as another controller's.
   defp with_root(root, fun) do
+    settle_shipper()
     own_root = Application.get_env(:flezha, :state_root)
     Application.put_env(:flezha, :state_root, root)
     Application.put_env(:flezha, :durability_writer_id, @peer_writer)
@@ -1055,6 +1059,13 @@ defmodule Flezha.State.DurabilityTierMultiWriterTest do
     Application.delete_env(:flezha, :durability_writer_id)
     Application.put_env(:flezha, :state_root, own_root)
     result
+  end
+
+  # An adopt queues a ship that runs after the call answering it, and it reads
+  # whichever root is in place then: this node's shipper finishes it first, or
+  # it ships the peer's files as this node's lineage.
+  defp settle_shipper() do
+    with pid when is_pid(pid) <- GenServer.whereis(Shipper), do: :sys.get_state(pid)
   end
 
   # The blob of the highest range the entry names — the cut the peer just shipped.
