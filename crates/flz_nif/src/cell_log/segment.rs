@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::fs::FileExt;
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use super::entry::{self, Decoded, Event, Group, Kind, Run};
@@ -170,14 +169,31 @@ pub fn create(dir: &Path, lsn: u64, bytes: u64) -> io::Result<File> {
         .write(true)
         .create_new(true)
         .open(&path)?;
-    // SAFETY: a plain syscall on a descriptor this function owns.
-    let rc = unsafe { libc::posix_fallocate(file.as_raw_fd(), 0, bytes as libc::off_t) };
-    if rc != 0 {
+    if let Err(e) = preallocate(&file, bytes) {
         let _ = std::fs::remove_file(&path);
-        return Err(io::Error::from_raw_os_error(rc));
+        return Err(e);
     }
     File::open(dir)?.sync_all()?;
     Ok(file)
+}
+
+/// Linux allocates the blocks now, so a full disk refuses the segment rather
+/// than a later append.
+#[cfg(target_os = "linux")]
+fn preallocate(file: &File, bytes: u64) -> io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: a plain syscall on a descriptor the caller owns.
+    match unsafe { libc::posix_fallocate(file.as_raw_fd(), 0, bytes as libc::off_t) } {
+        0 => Ok(()),
+        rc => Err(io::Error::from_raw_os_error(rc)),
+    }
+}
+
+/// Other systems have no posix_fallocate in libc; a sized file still reads as
+/// zeros and keeps its size as appends land.
+#[cfg(not(target_os = "linux"))]
+fn preallocate(file: &File, bytes: u64) -> io::Result<()> {
+    file.set_len(bytes)
 }
 
 /// Write `meta`'s footer and the trailer at its cursor, cut the file there and
