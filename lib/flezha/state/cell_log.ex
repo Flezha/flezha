@@ -74,6 +74,13 @@ defmodule Flezha.State.CellLog do
   @spec sync_wait(non_neg_integer()) :: {:ok, pos()} | {:error, term()}
   def sync_wait(stripe), do: Native.cell_log_sync_wait(log(), stripe)
 
+  @doc "Sync every stripe a Cell's records lie in, and wait for them."
+  @spec sync_all() :: :ok | {:error, term()}
+  def sync_all() do
+    log = log()
+    synced(log, Native.cell_log_cells(log, nil))
+  end
+
   @doc "`cell_id`'s records with seqs in `from..to`, as a `.wal` would hold them."
   @spec read(cell_id(), integer(), integer() | :latest) :: {:ok, binary()} | {:error, term()}
   def read(cell_id, from \\ @first, to \\ :latest)

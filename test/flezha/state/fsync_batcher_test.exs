@@ -8,7 +8,8 @@ defmodule Flezha.State.FsyncBatcherTest do
   import FlezhaTest.Helper.NodeTestHelper, only: [wait_until: 2]
 
   alias Flezha.Process.Timer
-  alias Flezha.State.{FsyncBatcher, InputLog, Supervisor, TestHelpers, WalWriter, WriterRegistry}
+  alias Flezha.State.{CellLog, FsyncBatcher, InputLog, Paths, Supervisor, TestHelpers}
+  alias Flezha.State.{WalWriter, WriterRegistry}
   alias FlezhaTest.Helper.Telemetry
 
   setup do
@@ -250,6 +251,24 @@ defmodule Flezha.State.FsyncBatcherTest do
       assert System.monotonic_time(:millisecond) - started >= 300
       refute_receive {:"$gen_cast", :fsync}, 20
       refute tick_armed?(batcher), "the timer re-armed with nothing dirty"
+    end
+
+    # fails when: a flush answers while a sync a round asked by cast is still
+    # in flight, so another node opening the log finds none of its records.
+    test "a flush answers once a cast round's records are on disk" do
+      set_mimic_global_until_exit()
+      cell_id = TestHelpers.sample_cell_id("in_flight")
+      {:ok, srv} = Supervisor.find_or_start(cell_id)
+      on_exit(fn -> Supervisor.delete_cell(cell_id) end)
+      # The writer's ask never reaches its stripe, so it stays in flight.
+      stub(CellLog, :sync, fn _stripe, _pid, _tag -> :ok end)
+
+      :ok = WalWriter.append(srv, 0, TestHelpers.stub_header(), "in-flight")
+      send(FsyncBatcher, :tick)
+      :ok = FsyncBatcher.flush_now()
+
+      segments = Path.wildcard(Path.join([Paths.state_root(), "_log", "*", "*.seg"]))
+      assert Enum.map_join(segments, &File.read!/1) =~ "in-flight"
     end
 
     # fails when: a writer a flush could not reach is dropped instead of

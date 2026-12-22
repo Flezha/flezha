@@ -24,7 +24,7 @@ defmodule Flezha.State.FsyncBatcher do
   use Flezha.Process.Timer, keys: [:tick]
 
   alias Flezha.Config.Durations
-  alias Flezha.State.{WalWriter, WriterRegistry}
+  alias Flezha.State.{CellLog, WalWriter, WriterRegistry}
 
   # `dirty_set`: writers marked and not yet asked, which only a floor or a
   # flush the writer did not confirm holds for longer than one message.
@@ -124,8 +124,12 @@ defmodule Flezha.State.FsyncBatcher do
   end
 
   @impl true
+  # A timed round's syncs may still be in flight once their writers have left
+  # the dirty set, so the stripes are synced too before the caller hears back.
   def handle_call(flush, _from, state) when flush in [:flush_now, :flush_all] do
-    {:reply, :ok, state |> drain(:call) |> schedule()}
+    state = state |> drain(:call) |> schedule()
+    _ = CellLog.sync_all()
+    {:reply, :ok, state}
   end
 
   def handle_call(:dirty_set, _from, state) do
