@@ -85,6 +85,12 @@
 - A runner on QUIC that stops, or replaces its connection, closes the connection, so its
   controller moves its relays at once instead of after the idle timeout.
 
+### Security
+
+- The controller and plugins use mint 1.12.1, hpax 1.1.1, db_connection 2.10.3, decimal 3.2.1,
+  postgrex 0.23.1 and plug 1.21.0, serde_json is 1.0.157, and the Python SDK needs msgpack 1.2.3
+  (pydantic 2.4 for its extra) and the Ruby SDK msgpack 1.8.7, clearing their advisories.
+
 ## 0.1.1 (2026-11-04)
 
 ### Changed

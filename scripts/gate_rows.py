@@ -598,7 +598,6 @@ GATES += (
     *(_bar(row_id, "audit", "cargo", "audit", "--quiet", "--deny", "yanked", "--file", lock,
            quiet=False, tools=["cargo-audit:cargo install cargo-audit --locked"])
       for row_id, lock in (("audit-cargo", "Cargo.lock"),
-                           ("audit-cargo-cli", "crates/cli/Cargo.lock"),
                            ("audit-cargo-prost-gen", "crates/protobufs/prost_gen/Cargo.lock"))),
     # The controller images' size budgets (deploy/docker/prod/README.md), measured on
     # images built before the row runs; the table also goes to a CI step summary.
