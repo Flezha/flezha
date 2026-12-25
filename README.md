@@ -9,10 +9,11 @@
 
 **Turn live data into safe actions.**
 
-Flezha is a distributed, durable event-to-action runtime for any work that
-reacts to events and keeps state: workflows, real-time data streams, AI agents.
-You write the logic in your language, on one box or a whole cluster; placement,
-retries and crash recovery are its job.
+Flezha runs many lightweight, composable workers, called relays, in one
+distributed, durable runtime for any work that reacts to events and keeps state:
+workflows, real-time data streams, AI agents. You write the logic in your
+language, on one box or a whole cluster; placement, retries and crash recovery
+are its job.
 
 > Flezha 0.1.1 is an early release: interfaces may still change between versions until 1.0.
 
@@ -35,8 +36,7 @@ runners attach on the controller's machine or over the network
 
 ## What you can build
 
-The same building blocks carry many shapes of data processing, and each is a way
-of turning events into actions:
+The same building blocks carry many shapes of data processing:
 
 - **Streams and ETL pipelines** that read from files, HTTP, WebSockets, Kafka or
   Postgres, transform with state that survives a crash, and load into Postgres,

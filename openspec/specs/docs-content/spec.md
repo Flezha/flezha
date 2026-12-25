@@ -374,15 +374,15 @@ same services.
 - **THEN** after the second controller stops, `runner-2` is still running, is attached to the
   first controller, and the sessions answer the page's next calls
 
-### Requirement: The first surfaces SHALL open with the event-to-action statement
+### Requirement: The first surfaces SHALL open with the many-relays statement
 
 The README and `docs/public/getting_started/what_is_flezha.md` SHALL open, before the clustering
 statement and before the first code block, with the line "Scalable · Low latency · Self-hosted ·
-Open source", the headline "Turn live data into safe actions." and the paragraph "Flezha is a
-distributed, durable event-to-action runtime for any work that reacts to events and keeps state:
-workflows, real-time data streams, AI agents. You write the logic in your language, on one box or
-a whole cluster; placement, retries and crash recovery are its job.", word for word on both,
-naming no programming language. The `description` in `mix.exs` SHALL be the headline followed by
+Open source", the headline "Turn live data into safe actions." and the paragraph "Flezha runs
+many lightweight, composable workers, called relays, in one distributed, durable runtime for any
+work that reacts to events and keeps state: workflows, real-time data streams, AI agents. You
+write the logic in your language, on one box or a whole cluster; placement, retries and crash
+recovery are its job.", word for word on both, naming no programming language. The `description` in `mix.exs` SHALL be the headline followed by
 the paragraph's first sentence. The statement SHALL name no other product.
 
 #### Scenario: The README and the overview open alike
@@ -395,10 +395,10 @@ the paragraph's first sentence. The statement SHALL name no other product.
 - **WHEN** `mix flezha.ai_kit --check` runs after the change
 - **THEN** it SHALL pass, and `priv/ai_kit/llms.txt` SHALL carry the new headline in place of the old tagline
 
-### Requirement: `what_is_flezha.md` SHALL describe Flezha as one loop
+### Requirement: `what_is_flezha.md` SHALL describe a relay's work in four stages
 
-After its opening, `docs/public/getting_started/what_is_flezha.md` SHALL describe the loop in
-four stages, in this order: events in (streams and connectors), state per key (cells), the
+After its opening, `docs/public/getting_started/what_is_flezha.md` SHALL describe what
+a relay does with a message in four stages, in this order: data in (streams and connectors), state per key (cells), the
 decision (tasklets), and the action (recorded effects, workflows with compensation, and agents
 when a decision needs judgment). It SHALL keep naming streams, workflows and agents as forms a
 relay takes, and SHALL keep every anchor another page links to.
@@ -406,7 +406,7 @@ relay takes, and SHALL keep every anchor another page links to.
 #### Scenario: The four stages appear in order
 
 - **WHEN** a reader reads `what_is_flezha.md` from the top
-- **THEN** the events, state, decision and action stages SHALL appear in that order, each naming the mechanism that carries it
+- **THEN** the data, state, decision and action stages SHALL appear in that order, each naming the mechanism that carries it
 
 #### Scenario: No inbound link breaks
 

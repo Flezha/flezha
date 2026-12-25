@@ -4,15 +4,16 @@
 
 **Turn live data into safe actions.**
 
-Flezha is a distributed, durable event-to-action runtime for any work that
-reacts to events and keeps state: workflows, real-time data streams, AI agents.
-You write the logic in your language, on one box or a whole cluster; placement,
-retries and crash recovery are its job.
+Flezha runs many lightweight, composable workers, called relays, in one
+distributed, durable runtime for any work that reacts to events and keeps state:
+workflows, real-time data streams, AI agents. You write the logic in your
+language, on one box or a whole cluster; placement, retries and crash recovery
+are its job.
 
-Flezha runs many small, independent pieces of work in parallel, on one machine
-or across many. Each piece is a **relay**, running code you write. A relay is a
-processing unit that works like a worker: it keeps its own state and carries
-data through its tasklets, taking messages in and sending results on. One piece of code can run as one relay or as thousands, one per
+A **relay** is a processing unit that works like a worker: it runs code you
+write, can keep its own state and carries data through its tasklets, taking
+messages in and sending results on. Relays run in parallel, on one machine or
+across many, and one piece of code can run as one relay or as thousands, one per
 user, device, order or job. Flezha decides which machine each relay runs
 on, keeps its state on disk, and when a process crashes or a machine goes
 away, starts it again elsewhere and carries on from where it stopped.
@@ -22,9 +23,9 @@ part of the relays, a relay moves with its state when its controller stops,
 and runners attach on the controller's machine or over the network
 ([Clustering](../topics/deploying/clustering.md)).
 
-Every event goes through the same loop, in four stages.
+Every message a relay takes goes through the same four stages.
 
-**Events in.** Events arrive as a stream, most often through
+**Data in.** Messages arrive as a stream, most often through
 [plugins](../topics/plugins/plugins.md): pieces you attach to a relay from
 outside, to add to what it can do without touching its code. The most common
 are data connectors, which feed a relay from a file, an S3 bucket, an HTTP
