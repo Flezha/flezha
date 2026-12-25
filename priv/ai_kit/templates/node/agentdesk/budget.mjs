@@ -2,7 +2,7 @@ import { defineTasklet } from '@flezha/sdk';
 
 export const DAILY_TOKENS = 40;
 
-export const admitted = (verdict) => verdict.spent < DAILY_TOKENS;
+export const admitted = (verdict) => DAILY_TOKENS > verdict.spent;
 
 // The tokens an answer used; a failed turn used none.
 export const used = (response) => ({
