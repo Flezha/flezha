@@ -378,12 +378,13 @@ same services.
 
 The README and `docs/public/getting_started/what_is_flezha.md` SHALL open, before the clustering
 statement and before the first code block, with the line "Scalable · Low latency · Self-hosted ·
-Open source", the headline "Turn live data into safe actions." and the paragraph "Flezha runs
-many lightweight, composable workers, called relays, in one distributed, durable runtime for any
-work that reacts to events and keeps state: workflows, real-time data streams, AI agents. You
-write the logic in your language, on one box or a whole cluster; placement, retries and crash
-recovery are its job.", word for word on both, naming no programming language. The `description` in `mix.exs` SHALL be the headline followed by
-the paragraph's first sentence. The statement SHALL name no other product.
+Open source", the headline "Turn live data into safe actions." and the paragraph "Flezha runs many
+lightweight, composable workers called relays in one distributed and durable runtime. Use it for
+any work that reacts to events and keeps state, such as workflows, real-time data streams and AI
+agents. Write the logic in your language and run it on one box or a whole cluster. Flezha handles
+placement, retries and crash recovery.", word for word on both, naming no programming language.
+The `description` in `mix.exs` SHALL be the headline followed by the paragraph's first sentence.
+The statement SHALL name no other product.
 
 #### Scenario: The README and the overview open alike
 

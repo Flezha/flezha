@@ -9,11 +9,11 @@
 
 **Turn live data into safe actions.**
 
-Flezha runs many lightweight, composable workers, called relays, in one
-distributed, durable runtime for any work that reacts to events and keeps state:
-workflows, real-time data streams, AI agents. You write the logic in your
-language, on one box or a whole cluster; placement, retries and crash recovery
-are its job.
+Flezha runs many lightweight, composable workers called relays in one
+distributed and durable runtime. Use it for any work that reacts to events and
+keeps state, such as workflows, real-time data streams and AI agents. Write the
+logic in your language and run it on one box or a whole cluster. Flezha handles
+placement, retries and crash recovery.
 
 > Flezha 0.1.1 is an early release: interfaces may still change between versions until 1.0.
 
