@@ -10,9 +10,8 @@ inputs:
     default: ""
   cache:
     description: >
-      Package manager for actions/setup-java's own dependency cache, `maven`
-      or empty for none. A job whose Maven work is a one-shot package step
-      caches nothing.
+      `maven` to restore and save the local Maven repository, or empty for
+      none.
     required: false
     default: ""
 
@@ -33,4 +32,18 @@ runs:
       with:
         distribution: temurin
         java-version: ${{ steps.resolve.outputs.version }}
-        cache: ${{ inputs.cache }}
+
+    # Not setup-java's own cache: it restores an exact key only, so any pom
+    # change sends the next run to Maven Central for every artifact.
+    - if: inputs.cache == 'maven'
+      uses: actions/cache@v5
+      with:
+        path: ~/.m2/repository
+        key: maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+        restore-keys: |
+          maven-${{ runner.os }}-
+
+    # Maven Central rate-limits shared runner addresses with 429. Maven's
+    # default gives up after 30 s; eight retries wait up to three minutes.
+    - shell: bash
+      run: echo "MAVEN_OPTS=${MAVEN_OPTS:-} -Daether.connector.http.retryHandler.count=8" >> "$GITHUB_ENV"

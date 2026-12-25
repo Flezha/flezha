@@ -67,6 +67,10 @@ jobs:
 
       - name: Set up Java
         uses: ./.github/actions/setup-java
+        # On main this also fills the cache the scheduled nightly restores: a
+        # scheduled run cannot read a cache saved on another branch.
+        with:
+          cache: maven
 
       - uses: ./.github/actions/sdk-smoke
         with:
