@@ -8,7 +8,7 @@ defmodule Flezha.MixProject do
       version: "0.1.1",
       elixir: "~> 1.17",
       description:
-        "Turn live data into safe actions. Flezha runs many lightweight, composable workers called relays in one distributed and durable runtime.",
+        "Turn live data into safe actions. Flezha runs many lightweight, composable workers called relays in a distributed and durable runtime.",
       source_url: "https://github.com/flezha/flezha",
       package: [
         licenses: ["MPL-2.0", "Apache-2.0"],

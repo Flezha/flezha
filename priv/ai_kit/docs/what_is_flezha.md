@@ -4,7 +4,7 @@
 
 **Turn live data into safe actions.**
 
-Flezha runs many lightweight, composable workers called relays in one
+Flezha runs many lightweight, composable workers called relays in a
 distributed and durable runtime. Use it for any work that reacts to events and
 keeps state, such as workflows, real-time data streams and AI agents. Write the
 logic in your language and run it on one box or a whole cluster. Flezha handles

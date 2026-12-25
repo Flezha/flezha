@@ -379,7 +379,7 @@ same services.
 The README and `docs/public/getting_started/what_is_flezha.md` SHALL open, before the clustering
 statement and before the first code block, with the line "Scalable · Low latency · Self-hosted ·
 Open source", the headline "Turn live data into safe actions." and the paragraph "Flezha runs many
-lightweight, composable workers called relays in one distributed and durable runtime. Use it for
+lightweight, composable workers called relays in a distributed and durable runtime. Use it for
 any work that reacts to events and keeps state, such as workflows, real-time data streams and AI
 agents. Write the logic in your language and run it on one box or a whole cluster. Flezha handles
 placement, retries and crash recovery.", word for word on both, naming no programming language.
