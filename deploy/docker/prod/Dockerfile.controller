@@ -13,7 +13,7 @@ ARG REBAR3_SHA256=5a28b1cca082d3b023ec0f5df9d9f9d52557036c6f2a21c1ffa11b93a984dd
 # Stage 1 — Rust builder. Builds flz_nif.so and the flz CLI binary with
 # --release. No protoc: the prost output is committed under
 # crates/flz_core/src/generated.
-FROM rust:1.99.0-slim-bookworm AS rust-build
+FROM rust:1.100.1-slim-bookworm AS rust-build
 
 WORKDIR /workspace
 

@@ -17,8 +17,8 @@
 # A toolchain manifest is read with the same reader, from the composite actions
 # under .github/actions/, so the compiler CI installs is named in one place.
 # Its values are what a toolchain calls itself, which is not always a number:
-# `stable` and `nightly-2026-05-07` are exact names for a Rust toolchain the
-# way `3.11` is for an interpreter, so the accepted shape starts at a letter or
+# `nightly-2026-05-07` is an exact name for a Rust toolchain the way `3.11` is
+# for an interpreter, so the accepted shape starts at a letter or
 # a digit. A range and a list are still refused, because neither starts with
 # either — a leading `>`, `~`, `^` or `=` fails the match, and a comma list
 # fails on the separator.

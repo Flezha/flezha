@@ -1,0 +1,6 @@
+# The Rust every checkout builds and tests with; rustup installs it by itself.
+# .github/toolchains.json names the same version for CI, and
+# scripts/check-ci-toolchain.sh holds every place that names one together.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy"]

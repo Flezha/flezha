@@ -26,7 +26,7 @@ running whatever they happened to cache.
 tag is written once, in the `ELIXIR_IMAGE` argument, and read by both the
 release stage and the builder:
 
-- **Stage 1** — `rust:1.99.0-slim-bookworm`: builds `flz_nif.so` and the
+- **Stage 1**, the `rust` image: builds `flz_nif.so` and the
   `flz` CLI binary with `--release`. It needs no `protoc`: the prost output
   is committed.
 - **Stage 2**, `${ELIXIR_IMAGE}`: assembles the Mix release with

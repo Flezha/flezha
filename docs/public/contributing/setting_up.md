@@ -8,7 +8,8 @@ release of the controller instead, see
 ## What you need
 
 - Elixir 1.17 or later, with its Erlang/OTP.
-- A stable Rust toolchain.
+- Rust through [rustup](https://rustup.rs), which installs the version
+  `rust-toolchain.toml` names.
 - Node.js with npm, for the WebSocket test server some tests connect to.
 - For work on the Java SDK, Java 21 and Maven.
 - Docker, only for the development containers below.

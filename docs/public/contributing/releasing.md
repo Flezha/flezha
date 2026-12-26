@@ -107,7 +107,7 @@ result does not depend on what your machine has installed:
 |---|---|
 | Eclipse Temurin JDK 21, the base image | `/opt/java/openjdk/` |
 | Maven 3.9.9 | `/opt/apache-maven/` |
-| Rust stable, with the five targets | `/usr/local/cargo/`, `/usr/local/rustup/` |
+| Rust, with the five targets | `/usr/local/cargo/`, `/usr/local/rustup/` |
 | `cargo-zigbuild` | `/usr/local/cargo/bin/` |
 | `zig`, from the `ziglang` Python wheel | `/opt/zig-venv/` |
 

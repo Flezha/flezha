@@ -7,7 +7,8 @@ platform, or to run a controller with changes of your own.
 ## What you need
 
 - Elixir 1.17 or later, with its Erlang/OTP.
-- A stable Rust toolchain.
+- Rust through [rustup](https://rustup.rs), which installs the version
+  `rust-toolchain.toml` names.
 - A C compiler, cmake (the Kafka plugin's checksum library builds with it) and
   protoc (the controller's protobuf modules are generated with it at compile
   time).

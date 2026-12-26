@@ -39,7 +39,7 @@ ENV HOME=/home/flezha \
     PATH="/home/flezha/.cargo/bin:${PATH}"
 
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-        | sh -s -- -y --default-toolchain stable --profile minimal \
+        | sh -s -- -y --default-toolchain 1.100.1 --profile minimal \
     && chown -R flezha:flezha /home/flezha/.cargo /home/flezha/.rustup
 
 # Every path a compose file mounts a named volume onto is created here,

@@ -47,7 +47,7 @@ VERSION_LITERAL = re.compile(
     r"^\s*(?:otp|elixir|java|node|python|ruby|php)-version:\s*\"?[0-9]"
 )
 
-# The one place a Rust channel is named. `nightly-2026-05-07` is a date and
+# A workflow names no Rust channel. `nightly-2026-05-07` is a date and
 # `stable` a word, so neither is caught by the numeric shape above.
 RUST_CHANNEL = re.compile(r"^\s*toolchain:\s*(stable|beta|nightly)")
 
@@ -74,6 +74,20 @@ for dockerfile in ("deploy/docker/prod/Dockerfile.controller",
     if pins != {(manifest["elixir"], manifest["otp"])}:
         print(f"{dockerfile} names Elixir/OTP {sorted(pins)}, .github/toolchains.json "
               f"names {manifest['elixir']}/{manifest['otp']}")
+        sys.exit(1)
+
+# A checkout, the Rust SDK's own repository and every image that builds Rust use
+# the Rust CI tests with. A release moves them together.
+for path, pin in (
+    ("rust-toolchain.toml", r'^channel = "([^"]+)"'),
+    ("sdk/rust/rust-toolchain.toml", r'^channel = "([^"]+)"'),
+    ("deploy/docker/prod/Dockerfile.controller", r"^FROM rust:([0-9.]+)-"),
+    ("deploy/docker/build/Dockerfile.dist", r"--default-toolchain (\S+)"),
+    ("deploy/docker/dev/Dockerfile.toolchain", r"--default-toolchain (\S+)"),
+):
+    pins = re.findall(pin, open(path).read(), re.M)
+    if pins != [manifest["rust"]]:
+        print(f"{path} names Rust {pins}, .github/toolchains.json names {manifest['rust']}")
         sys.exit(1)
 
 sys.exit(gate_support.walk(
