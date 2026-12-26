@@ -3,4 +3,3 @@
 # scripts/check-ci-toolchain.sh holds every place that names one together.
 [toolchain]
 channel = "1.100.1"
-components = ["clippy"]
