@@ -571,16 +571,27 @@ defmodule FlezhaTest.Helper.NodeTestHelper do
   # Closed only once it is gone: a live runner would reconnect.
   defp close_with_owner(owner, port, runner_id) do
     {:os_pid, os_pid} = :erlang.port_info(port, :os_pid)
+    gone? = fn -> wait_until(fn -> not os_process?(os_pid) end, 10_000) end
 
     spawn(fn ->
       ref = Process.monitor(owner)
 
       receive do
         {:DOWN, ^ref, :process, _pid, _reason} ->
-          if wait_until(fn -> not os_process?(os_pid) end, 10_000),
-            do: ControlChannel.close(runner_id)
+          if gone?.(), do: ControlChannel.close(runner_id)
       end
     end)
+
+    await_at_exit(gone?)
+  end
+
+  # The next test starts with no runner of this one still knocking: one that
+  # enforces credentials, or drains, would refuse it. A process that is no test
+  # has no exit to wait at.
+  defp await_at_exit(gone?) do
+    ExUnit.Callbacks.on_exit(gone?)
+  rescue
+    ArgumentError -> :ok
   end
 
   defp os_process?(os_pid),
