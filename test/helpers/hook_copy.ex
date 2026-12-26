@@ -8,14 +8,16 @@ defmodule FlezhaTest.Helper.HookCopy do
   import ExUnit.Assertions
 
   alias Flezha.Observability.HookSink
-  alias Flezha.Observability.Registry
   alias Flezha.Plugin.Shared
   alias FlezhaTest.Helper.NodeTestHelper
 
-  @doc "Wait until a copy listens here, which the sink learns of a moment after it joins."
+  @doc """
+  Wait until a copy listens here, which the sink learns of a moment after it
+  joins. The sink itself is asked, so a copy that has left no longer counts.
+  """
   def await_listening do
     assert NodeTestHelper.wait_until(
-             fn -> Registry.lookup_sink(HookSink.sink_name()) != :error end,
+             fn -> :sys.get_state(HookSink).registered end,
              2_000
            ),
            "no hook sink registered"

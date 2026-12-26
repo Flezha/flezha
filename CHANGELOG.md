@@ -88,6 +88,8 @@
   out the whole shutdown drain, five seconds by default, even when idle.
 - A relay bound to a `single` plugin right after its last relay left it is given the plugin's
   next copy. The bind used to fail when it met the old copy while that was still stopping.
+- A controller plugin disabled and enabled again at once runs again. It could be left enabled
+  with no running copy, so its notices were lost, when the enable met the copy still stopping.
 
 ### Security
 

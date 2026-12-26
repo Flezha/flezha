@@ -85,6 +85,7 @@ defmodule FlezhaTest.Plugin.ControllerPluginTest do
   alias Flezha.Observability.RingBufferSink
   alias Flezha.Plugin
   alias Flezha.Plugin.Provider.WorkerSup
+  alias Flezha.Plugin.Shared
   alias Flezha.Process.Timer
   alias Flezha.Runner.FleetManager
   alias Flezha.Service.HubManager
@@ -187,6 +188,30 @@ defmodule FlezhaTest.Plugin.ControllerPluginTest do
       assert error.code == "plugin.unknown_hook"
       assert error.message =~ "on_relay_started"
       refute error.message =~ "on_input"
+    end
+
+    test "a copy that is stopping when its home places it is replaced" do
+      {:ok, _} = notify(["on_dead_letter"])
+      [copy] = Directory.plugin_hosts(@namespace, "notify")
+      {:ok, %Plugin{} = entry} = HubManager.plugin_entry(@namespace, "notify")
+      {_spec, [{_node, home}]} = Flezha.Plugin.Home.row(@namespace, "notify")
+
+      :sys.suspend(copy)
+      send(copy, :idle_stop)
+      placing = Task.async(fn -> Shared.place(%Plugin{entry | namespace: @namespace}, home) end)
+
+      assert NodeTestHelper.wait_until(
+               fn -> Process.info(copy, :message_queue_len) == {:message_queue_len, 2} end,
+               2_000
+             )
+
+      :sys.resume(copy)
+      assert :ok = Task.await(placing)
+
+      assert [successor] = Directory.plugin_hosts(@namespace, "notify")
+      assert successor != copy
+      HookCopy.await_listening()
+      settled()
     end
 
     test "a provider with a worker is enabled with no hook and its worker runs until disabled" do

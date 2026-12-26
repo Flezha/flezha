@@ -318,7 +318,7 @@ defmodule FlezhaTest.Plugin.SharedMultinodeTest do
     # The copy hears of a home that goes down before the one the row names
     # now reaches it: the order a move's two homes can arrive in.
     old_home = spawn(fn -> receive do: (:exit -> :ok) end)
-    GenServer.cast(copy, {:home, old_home})
+    GenServer.call(copy, {:home, old_home})
     send(old_home, :exit)
 
     assert NodeTestHelper.wait_until(

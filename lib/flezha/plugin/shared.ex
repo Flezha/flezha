@@ -113,27 +113,30 @@ defmodule Flezha.Plugin.Shared do
     # placed it: the running one is taken first, so a copy retiring in a
     # hand-over, which refuses, is passed over for its successor; one that
     # stopped when its last relay left is started again by the home.
-    Enum.find_value(Directory.plugin_hosts(namespace, name), &joined(join_copy(&1, target))) ||
-      join_started(fn -> home_copy(namespace, name) end, target)
+    Enum.find_value(
+      Directory.plugin_hosts(namespace, name),
+      &joined(ask_copy(&1, {:join, target}))
+    ) ||
+      ask_started(fn -> home_copy(namespace, name) end, {:join, target})
   end
 
   defp join_target(%Plugin{} = plugin, target),
-    do: join_started(fn -> locate(plugin) end, target)
+    do: ask_started(fn -> locate(plugin) end, {:join, target})
 
-  # A copy that stopped while the join waited on it is asked for once more: it
-  # is gone by then, so another is started.
-  defp join_started(start, target) do
+  # A copy that stopped while the request waited on it is asked for once more:
+  # it is gone by then, so another is started.
+  defp ask_started(start, request) do
     with {:ok, copy} <- start.(),
-         {:error, {:unreachable, _}} <- join_copy(copy, target),
+         {:error, {:unreachable, _}} <- ask_copy(copy, request),
          {:ok, copy} <- start.(),
-         do: join_copy(copy, target)
+         do: ask_copy(copy, request)
   end
 
   defp joined({:ok, _copy} = joined), do: joined
   defp joined({:error, _refused}), do: nil
 
-  defp join_copy(copy, target) do
-    case call(copy, {:join, target}) do
+  defp ask_copy(copy, request) do
+    case call(copy, request) do
       :ok -> {:ok, copy}
       {:error, _} = refused -> refused
     end
@@ -191,9 +194,8 @@ defmodule Flezha.Plugin.Shared do
   """
   @spec place(Plugin.t(), pid()) :: :ok
   def place(%Plugin{} = entry, home) do
-    with true <- Plugin.controller?(entry),
-         {:ok, copy} <- locate(entry, home),
-         do: GenServer.cast(copy, {:home, home})
+    if Plugin.controller?(entry),
+      do: ask_started(fn -> locate(entry, home) end, {:home, home})
 
     :ok
   end
@@ -452,6 +454,8 @@ defmodule Flezha.Plugin.Shared do
     do:
       {:reply, lagging(state) || Map.get(Table.health(state.table), state.name, :healthy), state}
 
+  def handle_call({:home, home}, _from, state), do: {:reply, :ok, watch_home(state, home)}
+
   def handle_call(:connecting?, _from, state), do: {:reply, connecting?(state), state}
 
   def handle_call(:retiring?, _from, state), do: {:reply, is_reference(state.retiring), state}
@@ -479,8 +483,6 @@ defmodule Flezha.Plugin.Shared do
 
   @impl true
   def handle_cast({:io_in, _message, _metadata}, state), do: {:noreply, not_a_target(state)}
-
-  def handle_cast({:home, home}, state), do: {:noreply, watch_home(state, home)}
 
   def handle_cast({:leave, overwatch, how}, state) do
     case Map.pop(state.subscribers, overwatch) do
@@ -604,6 +606,7 @@ defmodule Flezha.Plugin.Shared do
   # A hook still running, or waiting, goes with its plugin.
   @impl true
   def terminate(_reason, state) do
+    Directory.sync_membership(MapSet.new(), state.hook_groups)
     Directory.leave_plugin(self(), state.namespace, state.name)
     if state.hooks, do: Forwarder.stop(state.hooks)
     if state.hook_task, do: Task.Supervisor.terminate_child(@task_sup, state.hook_task)
