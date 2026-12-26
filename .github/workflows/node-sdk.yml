@@ -11,6 +11,8 @@ name: Node SDK
 # change that brings it into end to end at all.
 
 on:
+  # Also by hand, from the Actions tab or `gh workflow run node-sdk.yml`.
+  workflow_dispatch:
   pull_request:
     paths:
       - "sdk/node"
@@ -21,6 +23,8 @@ on:
       - "scripts/build-node-sdk.sh"
       - ".github/workflows/node-sdk.yml"
       - "scripts/gate_rows.py"
+      - "rust-toolchain.toml"
+      - ".github/toolchains.json"
   push:
     branches: [main]
 

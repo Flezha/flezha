@@ -31,6 +31,8 @@ on:
       - "test/apps/testnet/**"
       - ".github/workflows/elixir.yml"
       - "scripts/gate_rows.py"
+      - "rust-toolchain.toml"
+      - ".github/toolchains.json"
   push:
     branches: [main]
     paths:
@@ -50,6 +52,8 @@ on:
       - "test/apps/testnet/**"
       - ".github/workflows/elixir.yml"
       - "scripts/gate_rows.py"
+      - "rust-toolchain.toml"
+      - ".github/toolchains.json"
 
 env:
   CARGO_TERM_COLOR: always

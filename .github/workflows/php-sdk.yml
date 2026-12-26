@@ -11,6 +11,8 @@ name: PHP SDK
 # change that brings it into end to end at all.
 
 on:
+  # Also by hand, from the Actions tab or `gh workflow run php-sdk.yml`.
+  workflow_dispatch:
   pull_request:
     paths:
       - "sdk/php"
@@ -22,6 +24,8 @@ on:
       - "deploy/docker/dev/Dockerfile.php"
       - ".github/workflows/php-sdk.yml"
       - "scripts/gate_rows.py"
+      - "rust-toolchain.toml"
+      - ".github/toolchains.json"
   push:
     branches: [main]
     paths:
@@ -34,6 +38,8 @@ on:
       - "deploy/docker/dev/Dockerfile.php"
       - ".github/workflows/php-sdk.yml"
       - "scripts/gate_rows.py"
+      - "rust-toolchain.toml"
+      - ".github/toolchains.json"
 
 env:
   CARGO_TERM_COLOR: always

@@ -1,6 +1,8 @@
 name: Java SDK
 
 on:
+  # Also by hand, from the Actions tab or `gh workflow run java-sdk.yml`.
+  workflow_dispatch:
   pull_request:
     paths:
       - "sdk/java"
@@ -16,6 +18,8 @@ on:
       - "test/system/sdk_smoke_e2e_test.exs"
       - ".github/workflows/java-sdk.yml"
       - "scripts/gate_rows.py"
+      - "rust-toolchain.toml"
+      - ".github/toolchains.json"
   push:
     branches: [main]
 
