@@ -17,38 +17,34 @@ defmodule Flezha.AuthZ.ClusterReplicationTest do
   # would cut a slow boot off before its own bound names it.
   @moduletag timeout: 300_000
 
-  setup do
-    {a, a_dir} = start_controller(:authz_a)
+  # One pair for every write, and one later joiner for all of them: a peer boot
+  # costs seconds, the calls it answers milliseconds.
+  test "a write on one controller is honoured by the others, one that joins later included" do
+    {a, _a_dir} = start_controller(:authz_a)
     {b, b_dir} = start_controller(:authz_b)
 
     assert NodeTestHelper.wait_until(fn -> b in :erpc.call(a, Node, :list, []) end, 30_000),
            "#{b} never connected to #{a}"
 
-    %{a: a, b: b, a_dir: a_dir, b_dir: b_dir}
-  end
-
-  test "a token issued on one controller is verified by another", %{a: a, b: b, b_dir: b_dir} do
+    # The bootstrap is claimed once per cluster.
+    b_token = File.read!(Path.join(b_dir, "bootstrap.token"))
     admin = claim!(a)
+    assert {:error, :bootstrap_already_completed} = on(b, Bootstrap, :claim, [b_token])
     refute File.exists?(Path.join(b_dir, "bootstrap.token"))
 
+    # A token issued on one is verified by the other.
     {:ok, raw, _entry} = on(a, TokenStore, :issue, ["ops", "_system", :ops, :never])
-
     assert {:ok, %{principal: "ops", role: :ops}} = on(b, TokenStore, :verify, [raw])
     assert {:ok, %{role: :admin}} = on(b, TokenStore, :verify, [admin])
-  end
 
-  test "a token revoked on one controller is refused by another", %{a: a, b: b} do
-    claim!(a)
-    {:ok, raw, entry} = on(a, TokenStore, :issue, ["ops", "_system", :ops, :never])
-
+    # A revoke.
+    {:ok, revoked, entry} = on(a, TokenStore, :issue, ["old", "_system", :ops, :never])
     {:ok, _} = on(b, TokenStore, :revoke, [String.slice(entry.token_hash, 0, 12)])
 
     assert {:error, %Flezha.Error{code: "authz.token_revoked"}} =
-             on(a, TokenStore, :verify, [raw])
-  end
+             on(a, TokenStore, :verify, [revoked])
 
-  test "a binding and a namespace made on one controller are read on another", %{a: a, b: b} do
-    claim!(a)
+    # A binding and a namespace, made and removed.
     {:ok, _} = on(a, NamespaceStore, :create, ["team-orders"])
     :ok = on(a, RoleStore, :bind, ["alice", "team-orders", :viewer])
 
@@ -60,19 +56,22 @@ defmodule Flezha.AuthZ.ClusterReplicationTest do
 
     assert :error = on(a, RoleStore, :lookup, ["alice"])
     assert :error = on(a, NamespaceStore, :get, ["team-orders"])
-  end
 
-  test "the bootstrap is claimed once per cluster", %{a: a, b: b, b_dir: b_dir} do
-    b_token = File.read!(Path.join(b_dir, "bootstrap.token"))
-    claim!(a)
+    # A runner drop.
+    mark = %{
+      namespace: "team-orders",
+      stable_id: "runner-1",
+      incarnation: "process-1",
+      pid: nil,
+      node: a,
+      dropped_at: 1,
+      dropped_by: "ops"
+    }
 
-    assert {:error, :bootstrap_already_completed} = on(b, Bootstrap, :claim, [b_token])
-  end
+    {:ok, ^mark} = on(a, DropMarks, :put, [mark])
+    assert on(b, DropMarks, :standing, ["team-orders", "runner-1"]) == mark
 
-  test "a controller that connects later honours earlier writes", %{a: a} do
-    claim!(a)
-    {:ok, raw, _entry} = on(a, TokenStore, :issue, ["ops", "_system", :ops, :never])
-
+    # A controller that joins now adopts all of it.
     {c, c_dir} = start_controller(:authz_c)
 
     assert NodeTestHelper.wait_until(
@@ -85,25 +84,6 @@ defmodule Flezha.AuthZ.ClusterReplicationTest do
              fn -> not File.exists?(Path.join(c_dir, "bootstrap.token")) end,
              5_000
            )
-  end
-
-  test "a runner drop placed on one controller is held by another, and a readmit lifts it everywhere",
-       %{a: a, b: b} do
-    mark = %{
-      namespace: "team-orders",
-      stable_id: "runner-1",
-      incarnation: "process-1",
-      pid: nil,
-      node: a,
-      dropped_at: 1,
-      dropped_by: "ops"
-    }
-
-    {:ok, ^mark} = on(a, DropMarks, :put, [mark])
-
-    assert on(b, DropMarks, :standing, ["team-orders", "runner-1"]) == mark
-
-    {c, _c_dir} = start_controller(:authz_drop_c)
 
     assert NodeTestHelper.wait_until(
              fn -> on(c, DropMarks, :standing, ["team-orders", "runner-1"]) == mark end,

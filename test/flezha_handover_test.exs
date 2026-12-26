@@ -132,7 +132,7 @@ defmodule FlezhaTest.Handover do
 
     timed =
       Task.async(fn ->
-        Flezha.Relay.Calls.Inbound.call(source, "y", waits, 15_000, relay_id, "cli")
+        Flezha.Relay.Calls.Inbound.call(source, "y", waits, 10_000, relay_id, "cli")
       end)
 
     assert NodeTestHelper.wait_until(
@@ -154,7 +154,7 @@ defmodule FlezhaTest.Handover do
     assert {:ok, "moved", _} = Task.await(answered, 5_000)
     assert {:error, %Flezha.Error{code: "call.timeout"}} = Task.await(timed, 20_000)
 
-    assert System.monotonic_time(:millisecond) - started >= 15_000,
+    assert System.monotonic_time(:millisecond) - started >= 10_000,
            "the moved deadline came early"
 
     NodeTestHelper.stop_peer_node(peer_pid, peer_node)
@@ -226,8 +226,8 @@ defmodule FlezhaTest.Handover do
   @tag :drain_migration_timers
   @tag timeout: 180_000
   test "a pending timer survives a live move, a compaction there and a restore" do
-    # The peer's runner inherits it: a session closes 30 s after its input.
-    System.put_env("TIMER_TEST_TIMEOUT_MS", "30000")
+    # The peer's runner inherits it: a session closes 20 s after its input.
+    System.put_env("TIMER_TEST_TIMEOUT_MS", "20000")
     {peer_pid, peer_node} = NodeTestHelper.start_peer_node(:drain_timer_node, @hot)
     System.delete_env("TIMER_TEST_TIMEOUT_MS")
     op = RelayFixture.start_on(peer_node, "drain_timer", "session_timeout")

@@ -423,6 +423,10 @@ mod tests {
 
     #[test]
     fn a_runner_without_a_control_plane_records_nothing() {
+        // Another test's live coordinator would take the request and leave this
+        // one to wait out the reply timeout.
+        let _env = crate::runner::env_test_guard();
+        crate::runner::install_reconnect_trigger(crossbeam::channel::unbounded().0);
         let a = cell(&instance("unplugged"), "a");
         let refusal = keep(origin(&a, 1), "model", "id".to_string(), b"r".to_vec()).unwrap_err();
         assert_eq!(refusal.code, "effect.not_recorded");

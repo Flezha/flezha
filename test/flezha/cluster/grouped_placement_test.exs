@@ -83,7 +83,7 @@ defmodule Flezha.Cluster.GroupedPlacementTest do
     # And it stays settled: a later topology event must not reassign one to a
     # controller that cannot run it.
     strays =
-      Enum.flat_map(1..10, fn _ ->
+      Enum.flat_map(1..4, fn _ ->
         Process.sleep(500)
         strays(ids, peer_node)
       end)

@@ -246,6 +246,7 @@ defmodule Flezha.Cluster.OperationsMultiNodeTest do
     {peer_pid, peer} = NodeTestHelper.start_peer_node(:ops_wedged)
     on_exit(fn -> NodeTestHelper.stop_peer_node(peer_pid, peer) end)
     own_dlq_dir(peer)
+    on_exit(TestHelpers.override_env(:peer_read_ms, 500))
 
     src = :"ops_wedged_src_#{System.unique_integer([:positive])}"
     :ok = Registry.register_source(%{name: src, kinds: [:event], flavour: :declarative})

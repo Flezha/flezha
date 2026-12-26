@@ -22,15 +22,27 @@ $ scripts/test-full.sh --list   # every row and its command, nothing run
 $ scripts/test-full.sh          # run them all
 ```
 
-The full suite is every row CI checks: the compiles with warnings as errors,
-the controller's suites, the `:system` and `:multi_node` tiers, the Rust
-crates, every SDK, the plugins and the repository's gates. It runs six rows
-at a time and takes about ten minutes on a developer machine. Each row is
-reported `PASS`, `FAIL`, `NOISY` (green, but with a stray warning or log line)
-or `NO ANSWER`. The logs land in `storage/test-runs/<time>/`: one
-`<row>.log` per row and the verdicts in `summary.txt`. A failed row runs again
-on its own with `python3 scripts/run_gates.py --run <row>`. No limit applies to
-the whole run, but each row has its own, so a hung row cannot stall it.
+The full suite is what a change can break: the compiles with warnings as
+errors, the controller's suites, the `:system` tier under the Rust runner, the
+handover, runner-loss, plugin and placement files of the `:multi_node` tier,
+the Rust crates, every SDK, the plugins and the repository's gates. It runs
+four rows at a time. Each row is reported `PASS`, `FAIL`, `NOISY` (green, but
+with a stray warning or log line) or `NO ANSWER`. The logs land in
+`storage/test-runs/<time>/`: one `<row>.log` per row and the verdicts in
+`summary.txt`. A failed row runs again on its own with
+`python3 scripts/run_gates.py --run <row>`.
+
+The run is stopped at ten minutes, and that fails it; `TEST_WALL=<seconds>`
+moves the stop on a slower machine. A new test that makes the run slower is
+paid for by removing or shortening another. These run elsewhere:
+
+| Row | Where it runs |
+|---|---|
+| `@e2e-java` and `@e2e-elixir`, the `:system` tier under Java and Elixir | the nightly |
+| `e2e-multi-node-4`, the rest of the `:multi_node` tier | the nightly |
+| `e2e-plugin-package-release`, which builds a whole release | the nightly |
+| `rust-test-ffi-napi` | the Node SDK workflow |
+| `rust-test-ffi-ruby` | the Ruby SDK workflow |
 
 ## One SDK at a time
 

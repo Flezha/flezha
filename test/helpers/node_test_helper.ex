@@ -15,6 +15,7 @@ defmodule FlezhaTest.Helper.NodeTestHelper do
   alias Flezha.Config.Environment
   alias Flezha.Identificator
   alias Flezha.Process.Poll
+  alias Flezha.Runner.ControlChannel
   alias Flezha.Runner.FleetManager
   alias Flezha.Runner.StreamChannel
   alias Flezha.Service.HubManager
@@ -561,13 +562,35 @@ defmodule FlezhaTest.Helper.NodeTestHelper do
       raise "temporary #{runtime} test runner over #{transport} not connected; it printed:\n" <>
               printed(port)
 
+    close_with_owner(self(), port, runner_id)
     {port, runner_id}
   end
+
+  # The runner dies with the process that owns its port, and a QUIC peer that
+  # dies says nothing: until its connection idles out, every stop waits for it.
+  # Closed only once it is gone: a live runner would reconnect.
+  defp close_with_owner(owner, port, runner_id) do
+    {:os_pid, os_pid} = :erlang.port_info(port, :os_pid)
+
+    spawn(fn ->
+      ref = Process.monitor(owner)
+
+      receive do
+        {:DOWN, ^ref, :process, _pid, _reason} ->
+          if wait_until(fn -> not os_process?(os_pid) end, 10_000),
+            do: ControlChannel.close(runner_id)
+      end
+    end)
+  end
+
+  defp os_process?(os_pid),
+    do: match?({_, 0}, System.cmd("kill", ["-0", "#{os_pid}"], stderr_to_stdout: true))
 
   @doc """
   Run `fun`, then wait up to `timeout` ms for the `[:flezha, :runner, verb]`
   event of `namespace` (and of `runner`, unless it is `nil`) that `fun` caused.
   Answers `{fun's result, the event's runner}`, the runner `nil` when none came.
+  A runner that exits before it connects ends the wait at once.
   """
   def runner_event(verb, namespace, runner, timeout, fun) do
     id = {__MODULE__, verb, make_ref()}
@@ -582,9 +605,15 @@ defmodule FlezhaTest.Helper.NodeTestHelper do
 
     try do
       result = fun.()
+      launched = if verb == :connected, do: monitor_port(result)
 
       receive do
-        {^id, got} -> {result, got}
+        {^id, got} ->
+          if launched, do: Port.demonitor(launched, [:flush])
+          {result, got}
+
+        {:DOWN, ^launched, :port, _port, _reason} ->
+          {result, nil}
       after
         timeout -> {result, nil}
       end
@@ -592,6 +621,9 @@ defmodule FlezhaTest.Helper.NodeTestHelper do
       :telemetry.detach(id)
     end
   end
+
+  defp monitor_port({port, _command}) when is_port(port), do: Port.monitor(port)
+  defp monitor_port(_result), do: nil
 
   @doc false
   def forward_runner_event(_event, _measurements, %{namespace: ns, runner: runner}, config) do

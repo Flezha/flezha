@@ -54,10 +54,14 @@ defmodule Flezha.Service.HubVacancyMultinodeTest do
     for at <- [node(), peer],
         do: {:ok, _} = on(at, HubRegistryTestHelper, :ensure_hub, [namespace])
 
-    assert NodeTestHelper.wait_until(
-             fn -> HubManager.get_hub_nodes(namespace) == [peer] end,
-             30_000
-           )
+    # Each member counts the other from its own view of the hub, so both must
+    # have met before either is asked what it holds.
+    for {at, member} <- [{node(), peer}, {peer, node()}] do
+      assert NodeTestHelper.wait_until(
+               fn -> on(at, HubManager, :get_hub_nodes, [namespace]) == [member] end,
+               30_000
+             )
+    end
 
     for at <- [node(), peer],
         do: on(at, Snapshot, :observe_recovery, [Identificator.hub(namespace), :normal])

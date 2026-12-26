@@ -84,6 +84,8 @@
   out its idle timeout before it reconnected.
 - A runner on QUIC that stops, or replaces its connection, closes the connection, so its
   controller moves its relays at once instead of after the idle timeout.
+- A Python runner on the asyncio executor stops as soon as its work is done. It used to wait
+  out the whole shutdown drain, five seconds by default, even when idle.
 
 ### Security
 

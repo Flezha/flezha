@@ -47,7 +47,7 @@ env:
 
 jobs:
   # One job per SDK runtime, so a red job names the SDK that broke. The
-  # schedule runs the two reference SDKs; a dispatch can pick any runtime that
+  # schedule runs Rust, Java and Elixir; a dispatch can pick any runtime that
   # carries a conformance manifest, and `all` is every one of them. The
   # runtimes are read from the manifests, so a manifest is the only place a
   # runtime is added.
@@ -56,7 +56,7 @@ jobs:
     outputs:
       runtimes: ${{ steps.pick.outputs.runtimes }}
     env:
-      SCHEDULE: '["rust","java"]'
+      SCHEDULE: '["rust","java","elixir"]'
       INPUT: ${{ github.event.inputs.runtime }}
     steps:
       # The test apps are links into the SDK submodules.

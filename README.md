@@ -174,7 +174,7 @@ $ git clone --recurse-submodules https://github.com/flezha/flezha.git
 $ cd flezha
 $ make build && mix test.setup   # compile everything, build the test server
 $ scripts/test.sh                # the controller's tests (mix test)
-$ scripts/test-full.sh           # everything CI checks; --list prints each command
+$ scripts/test-full.sh           # the full suite, under ten minutes; --list prints each command
 ```
 
 [Setting up a checkout](docs/public/contributing/setting_up.md) and

@@ -45,16 +45,30 @@ defmodule FlezhaTest.Helper.TierE2EHarness do
   "nothing flushed": the crash-after-flush-before-cursor window at e2e
   scale. The restart must re-drive every durable output with its original
   identity.
+
+  The writers' supervisors wait while the cursor is written: a writer they
+  restarted first would write the same file, and read the cursor as it was.
   """
   def stale_cursor_and_crash_writers(relay_id, cell_id) do
     with_only_logged([{crash_report(relay_id), :always}], fn ->
-      killed =
+      writers =
         for id <- [cell_id, {relay_id, :input_log}],
             {:ok, pid} <- [Flezha.State.Supervisor.lookup(id)],
-            do: kill(pid)
+            do: pid
 
-      dedup = Lineage.progress(cell_id)
-      :ok = Lineage.put_dedup(cell_id, %{dedup | outbox_flushed_seq: -1})
+      supervisors = Enum.uniq(for pid <- writers, do: parent(pid))
+      Enum.each(supervisors, &:sys.suspend/1)
+
+      killed =
+        try do
+          killed = Enum.map(writers, &kill/1)
+          dedup = Lineage.progress(cell_id)
+          :ok = Lineage.put_dedup(cell_id, %{dedup | outbox_flushed_seq: -1})
+          killed
+        after
+          Enum.each(supervisors, &:sys.resume/1)
+        end
+
       Enum.each(killed, &await_handled/1)
     end)
   end
@@ -247,9 +261,16 @@ defmodule FlezhaTest.Helper.TierE2EHarness do
   end
 
   defp kill(pid) do
-    {:parent, supervisor} = Process.info(pid, :parent)
+    supervisor = parent(pid)
+    ref = Process.monitor(pid)
     Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 5_000
     {pid, supervisor}
+  end
+
+  defp parent(pid) do
+    {:parent, supervisor} = Process.info(pid, :parent)
+    supervisor
   end
 
   # A supervisor logs its report as it handles the exit, so once the dead pid

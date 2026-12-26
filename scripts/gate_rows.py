@@ -169,15 +169,21 @@ GATES = (
 # ---------------------------------------------------------------------------
 # The bar: what the clean run selects (`@clean`), and the groups each workflow selects.
 # Generated where the tree decides the list: one core suite per large test
-# directory, `:system` shards of six per runtime manifest (the bar takes elixir's), one
-# block per plugin.
+# directory, `:system` shards of six per runtime manifest (the bar takes `BAR_RUNTIME`'s),
+# one block per plugin.
+#
+# scripts/test-full.sh stops the bar at ten minutes. A row is in it when a change can break
+# something no other row in it checks; the rest runs in the nightly, a workflow or a release
+# check under its own group.
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUNTIMES = sorted(os.path.basename(os.path.dirname(path))[:-len("_runner")]
                   for path in glob.glob(f"{ROOT}/test/apps/*_runner/conformance.json"))
 FAKE = f"{ROOT}/_build/.target/debug/flz-fake-controller"
 # The bar runs the `:system` tier under the reference runtime only: what is runner-specific
-# is what each SDK's rows prove. `@e2e-runtimes` runs it under these too, for a release check.
+# is what each SDK's rows prove. It skips no test another runtime runs, and its runner starts
+# in milliseconds. `@e2e-runtimes` runs the tier under these, for a release check.
+BAR_RUNTIME = "rust"
 E2E_RUNTIMES = ("rust", "java")
 
 
@@ -312,7 +318,8 @@ MULTI_NODE_TAG = re.compile(r"@(?:module|describe)?tag\b[^\n#]*:multi_node\b")
 def _multi_node():
     """The `:multi_node` tier in parallel rows, `MULTI_NODE_ROWS` and the rest. Each
     row's peers take their names and resources from its own run token, so rows
-    cannot meet. `e2e-multi-node` stands for them all."""
+    cannot meet. `e2e-multi-node` stands for them all; the bar takes `MULTI_NODE_ROWS`,
+    and the row of the rest, where a new file lands, is the nightly's."""
     tagged = []
     # test/apps is pruned: its runner links lead into whole SDK trees.
     for base, dirs, names in os.walk(f"{ROOT}/test"):
@@ -326,7 +333,7 @@ def _multi_node():
     rows = [*MULTI_NODE_ROWS, [path for path in tagged if path not in apart]]
     return [*(_mix_test(f"e2e-multi-node-{at}", "e2e-multi-node", "--only", "multi_node", *paths)
               for at, paths in enumerate(rows, 1)),
-            {"id": "e2e-multi-node", "group": "e2e", "groups": "@e2e-multi-node"}]
+            {"id": "e2e-multi-node", "group": "e2e-nightly", "groups": "@e2e-multi-node"}]
 
 
 # A plugin's mix.lock must pin every git and hex dependency it shares with the
@@ -392,12 +399,13 @@ def _rust():
              finding="status:1", tools=["cargo-public-api:cargo install cargo-public-api"]),
         _bar("rust-test-macros", "rust", "cargo", "test", "--quiet", "-p", "flezha-macros"),
         _bar("rust-test-app", "rust", "cargo", "test", "--quiet", "-p", "rust_runner"),
-        # The ABI scenario through each veneer, and the crate with none of them.
+        # The ABI scenario through each veneer, and the crate with none of them. The bar
+        # takes one veneer: napi and ruby run in their SDKs' workflows (`rust-ffi`).
         _bar("rust-test-ffi-jni", "rust", *ffi, "jni", "--test", "abi_scenario", "surface"),
-        _bar("rust-test-ffi-napi", "rust", *ffi, "napi"),
+        _bar("rust-test-ffi-napi", "rust-ffi", *ffi, "napi"),
         # The embedded VM records the stack frame it boots from: one thread. Run
         # through the Ruby build, which points bindgen at builtin headers.
-        _bar("rust-test-ffi-ruby", "rust", "scripts/build-ruby-sdk.sh", "--run", *ffi,
+        _bar("rust-test-ffi-ruby", "rust-ffi", "scripts/build-ruby-sdk.sh", "--run", *ffi,
              "ruby-embed", "--", "--test-threads=1", env=RUBY),
         _bar("rust-test-ffi-python", "rust", *ffi, "python"),
         _bar("rust-build-ffi", "rust", "cargo", "build", "--quiet", "-p", "flz_core_ffi"),
@@ -559,10 +567,13 @@ IMAGE_SIZE = r"""
 GATES += (
     *_core(),
     *(row for runtime in RUNTIMES for row in _e2e(runtime)),
-    {"id": "e2e", "group": "e2e", "groups": "@e2e-elixir,e2e-interop,e2e-plugin-package-release"},
+    # Named one by one: `@e2e-rust` also holds the plugin package release test, which
+    # builds a whole release and is the nightly's.
+    {"id": "e2e", "group": "e2e",
+     "groups": ",".join([*(row["id"] for row in _e2e(BAR_RUNTIME)), "e2e-interop",
+                         *(f"e2e-multi-node-{at + 1}" for at in range(len(MULTI_NODE_ROWS)))])},
     {"id": "e2e-runtimes", "group": "e2e-runtimes",
      "groups": ",".join(f"@e2e-{rt}" for rt in E2E_RUNTIMES)},
-    _mix_test("e2e-admin", "e2e", "--include", "system", "test/system/sdk_admin_e2e_test.exs"),
     *_multi_node(),
     # The one scenario that places two runtimes in a run (rust and java).
     _mix_test("e2e-interop", "e2e-java", "--include", "system", "--include", "interop",
