@@ -32,9 +32,10 @@ with a stray warning or log line) or `NO ANSWER`. The logs land in
 `summary.txt`. A failed row runs again on its own with
 `python3 scripts/run_gates.py --run <row>`.
 
-The run is stopped at ten minutes, and that fails it; `TEST_WALL=<seconds>`
-moves the stop on a slower machine. A new test that makes the run slower is
-paid for by removing or shortening another. These run elsewhere:
+It should take under ten minutes on a developer machine; a laptop on battery
+takes longer. No limit applies to the whole run, but each row has its own, so a
+hung row cannot stall it. A new test that makes the run slower is paid for by
+removing or shortening another. These run elsewhere:
 
 | Row | Where it runs |
 |---|---|

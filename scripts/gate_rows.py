@@ -172,7 +172,7 @@ GATES = (
 # directory, `:system` shards of six per runtime manifest (the bar takes `BAR_RUNTIME`'s),
 # one block per plugin.
 #
-# scripts/test-full.sh stops the bar at ten minutes. A row is in it when a change can break
+# The bar should take under ten minutes. A row is in it when a change can break
 # something no other row in it checks; the rest runs in the nightly, a workflow or a release
 # check under its own group.
 

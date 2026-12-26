@@ -55,9 +55,9 @@ TIMEOUT = 600
 KILL_AFTER = 30
 
 
-def _execute(row, logs, limit):
+def _execute(row, logs):
     """Run a row's command; return (status, merged output, stderr). The status
-    is None when the row outran `limit` seconds: its session, all it spawned, is stopped."""
+    is None when the row outran its limit: its session, all it spawned, is stopped."""
     env = {**os.environ, **{k: os.path.expandvars(v) for k, v in row.get("env", {}).items()}}
     proc = subprocess.Popen(row["argv"], cwd=row.get("cwd"), env=env, start_new_session=True,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -80,7 +80,7 @@ def _execute(row, logs, limit):
     for pumper in pumps:
         pumper.start()
     try:
-        status = proc.wait(timeout=limit)
+        status = proc.wait(timeout=row.get("timeout", TIMEOUT))
     except subprocess.TimeoutExpired:
         status = None
     finally:
@@ -106,7 +106,7 @@ def _stop(proc):
             return
 
 
-def run_gate(row, report, logs=None, tally=None, deadline=math.inf):
+def run_gate(row, report, logs=None, tally=None):
     """Run one declared gate and file its outcome under this contract.
 
     `report` is the three lists `run_gates` prints, and the only verdict: a gate
@@ -115,11 +115,9 @@ def run_gate(row, report, logs=None, tally=None, deadline=math.inf):
     hide six unformatted languages. With `logs` the output goes to `<id>.log`
     (stderr also to `<id>.err`) there, and each verdict to `summary.txt`.
     `tally` collects each row's (id, verdict, seconds, warnings) for the recap.
-    A row still running at `deadline` is stopped, and one due after it never starts.
     """
     label = row["id"]
     started = time.monotonic()
-    limit = min(row.get("timeout", TIMEOUT), deadline - started)
     warned = 0
     missing = [need for need in row.get("tools", ())
                if shutil.which(need.split(":", 1)[0]) is None]
@@ -128,16 +126,14 @@ def run_gate(row, report, logs=None, tally=None, deadline=math.inf):
             tool, _, hint = need.partition(":")
             report["unavailable"].append(f"{label} — no {tool}: {hint}")
         verdict = ("NOT RUN", None, None)
-    elif limit <= 0:
-        verdict = ("NO ANSWER", "errored", f"{label} — not started: the run was out of time")
     else:
         print(_paint(f"==> {label}", "dim"), flush=True)
         try:
-            status, out, err = _execute(row, logs, limit)
+            status, out, err = _execute(row, logs)
         except OSError as exc:
             verdict = ("NO ANSWER", "errored", f"{label} — could not start: {exc}")
         else:
-            verdict = _judge(row, status, out, err, limit)
+            verdict = _judge(row, status, out, err)
             if verdict[1] and logs:
                 verdict = (*verdict[:2], f"{verdict[2]}\n      log: {logs}/{label}.log")
             elif not verdict[1]:
@@ -226,11 +222,11 @@ def recorded(logs):
     return durations
 
 
-def _judge(row, status, out, err, limit):
+def _judge(row, status, out, err):
     """(summary word, report list or None, report entry) for one finished row."""
     label = row["id"]
     if status is None:
-        return "NO ANSWER", "errored", f"{label} — timed out after {round(limit)}s"
+        return "NO ANSWER", "errored", f"{label} — timed out after {row.get('timeout', TIMEOUT)}s"
     if status == 0:
         line = noisy(row, out, err)
         if line is None:
@@ -312,27 +308,24 @@ def _ensure_erlang_cookie():
 def run_gates(rows, logs=None, jobs=1, wall=None):
     """Run `rows` and return the status the contract at the top says: in order,
     or with `jobs` > 1 as `plan` lays them out, `jobs` units at a time. The run's
-    wall time is the summary's last line. At `wall` seconds the run is stopped,
-    which is a finding."""
+    wall time is the summary's last line; over `wall` seconds it is a finding."""
     started = time.monotonic()
     _ensure_erlang_cookie()
     if logs:
         os.makedirs(logs, exist_ok=True)
     report = {"unavailable": [], "failed": [], "errored": []}
     durations = recorded(logs)
-    deadline = math.inf if wall is None else started + wall
     tally = {"total": len(rows), "started": started, "done": []}
     if jobs <= 1:
         for row in rows:
-            run_gate(row, report, logs, tally, deadline)
+            run_gate(row, report, logs, tally)
     else:
         first, units = plan(rows, durations)
         for row in first:
-            run_gate(row, report, logs, tally, deadline)
+            run_gate(row, report, logs, tally)
         with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-            for done in [pool.submit(lambda unit=unit: [
-                    run_gate(row, report, logs, tally, deadline) for row in unit])
-                    for unit in units]:
+            for done in [pool.submit(lambda unit=unit: [run_gate(row, report, logs, tally)
+                                                        for row in unit]) for unit in units]:
                 done.result()
     took = time.monotonic() - started
     over = wall is not None and took > wall
@@ -477,15 +470,11 @@ def _schedule_problems(rows):
     shutil.rmtree(root)
     if order != [["unseen"], ["y1", "y2"], ["long"], ["short"]]:
         problems.append(f"  plan: units {order}; longest first, unrecorded before any")
-    for wall, want in ((0, NO_ANSWER), (TIMEOUT, OK)):
+    for wall, want in ((0, FINDING), (TIMEOUT, OK)):
         with contextlib.redirect_stdout(out := io.StringIO()):
             got = run_gates([rows["clean"]], wall=wall)
         if got != want or (wall == 0) != ("over the 0s a run may take" in out.getvalue()):
             problems.append(f"  --wall {wall}: returned {got}, expected {want}")
-    with contextlib.redirect_stdout(out := io.StringIO()):
-        run_gates([{**rows["timed-out"], "timeout": TIMEOUT}, rows["clean"]], wall=1)
-    if "timed out after 1s" not in out.getvalue() or "clean — not started" not in out.getvalue():
-        problems.append("  --wall 1: the running row was not stopped, or the next one started")
     return problems
 
 
