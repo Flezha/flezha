@@ -122,6 +122,25 @@ fn a_zero_filled_record_survives_a_crash_scan() {
 }
 
 #[test]
+fn a_spare_made_late_is_not_used_behind_a_newer_segment() {
+    // The first append at a different moment of the first spare's creation.
+    for wait_us in [50, 100, 200, 400] {
+        let dir = tempfile::tempdir().unwrap();
+        let log = open(dir.path(), 1);
+        thread::sleep(Duration::from_micros(wait_us));
+        let (first, _) = log.append(&key(1), Op::Records(&frames(0..1))).unwrap();
+        sync_all(&log);
+        let mut last = first;
+        while last == first {
+            (last, _) = log
+                .append(&key(1), Op::Records(&frame(1, &[0; 8192])))
+                .unwrap();
+        }
+        assert!(last > first, "segment {last} was used after {first}");
+    }
+}
+
+#[test]
 fn a_record_that_rots_after_the_open_refuses_the_read_from_it() {
     let dir = tempfile::tempdir().unwrap();
     let log = open(dir.path(), 1);

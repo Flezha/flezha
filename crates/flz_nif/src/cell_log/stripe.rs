@@ -408,7 +408,8 @@ impl Stripe {
     }
 
     // Preallocate the next segment off the append path: at start, and once the
-    // current one is half full. A failure leaves the append to try.
+    // current one is half full. A failure leaves the append to try. A spare an
+    // append overtook is dropped: a stripe uses its segments in LSN order.
     fn make_spare(&self, wanted: bool) {
         if !wanted || lock_inner(&self.inner).spare.is_some() {
             return;
@@ -416,7 +417,8 @@ impl Stripe {
         let lsn = self.shared.next_lsn();
         if let Ok(file) = segment::create(&self.dir, lsn, self.seg_bytes) {
             let mut inner = lock_inner(&self.inner);
-            if inner.spare.is_none() {
+            let overtaken = inner.current.as_ref().is_some_and(|l| l.meta.lsn > lsn);
+            if inner.spare.is_none() && !overtaken {
                 inner.spare = Some((lsn, Arc::new(file)));
             } else {
                 drop(inner);
