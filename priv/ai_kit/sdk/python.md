@@ -65,7 +65,7 @@ install the wheel into this folder's environment instead of the
 ```sh
 cd examples/echo
 python3 -m venv .venv
-.venv/bin/pip install ../../dist/flezha-0.1.1-*.whl
+.venv/bin/pip install ../../dist/flezha-0.2.0-*.whl
 ```
 
 ## Where to go next
@@ -125,7 +125,7 @@ class Echo:
 ## examples/echo/requirements.txt
 
 ````
-flezha==0.1.1
+flezha==0.2.0
 ````
 
 ## examples/echo/runner.py

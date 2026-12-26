@@ -119,7 +119,7 @@ If the runner is also a container, a named volume is the whole answer:
 $ docker run -d --name flezha-controller \
   -v flezha_data:/flezha/storage/app \
   -v flezha_sockets:/flezha/storage/app/sockets \
-  flezha/flezha:0.1.1
+  flezha/flezha:0.2.0
 
 $ docker run -d --name my-runner \
   -e FLEZHA_SOCKET_FILES_PATH=/flezha/storage/app/sockets \
@@ -144,7 +144,7 @@ of the named volume:
 $ docker run -d --name flezha-controller \
   -v flezha_data:/flezha/storage/app \
   -v /tmp/flz_sock:/flezha/storage/app/sockets \
-  flezha/flezha:0.1.1
+  flezha/flezha:0.2.0
 
 $ FLEZHA_SOCKET_FILES_PATH=/tmp/flz_sock flz runner check
 ```
@@ -239,7 +239,7 @@ authority, which is not the one your controllers' distribution uses
 and a client certificate for each runner:
 
 ```sh
-$ curl -fsSLO https://raw.githubusercontent.com/flezha/flezha/v0.1.1/deploy/dist-tls/make-certs.sh && chmod +x make-certs.sh
+$ curl -fsSLO https://raw.githubusercontent.com/flezha/flezha/v0.2.0/deploy/dist-tls/make-certs.sh && chmod +x make-certs.sh
 $ ./make-certs.sh ca ./runners
 $ ./make-certs.sh node ./runners controller-1 --dns controller-1.example
 $ ./make-certs.sh node ./runners controller-2 --dns controller-2.example
@@ -399,7 +399,7 @@ starts. A runner in the controller's own BEAM starts with that application:
 ### Go
 
 ```sh
-$ eval "$(go run github.com/flezha/flezha_go_sdk/cmd/flz-native@v0.1.1)"
+$ eval "$(go run github.com/flezha/flezha_go_sdk/cmd/flz-native@v0.2.0)"
 $ go run .
 ```
 

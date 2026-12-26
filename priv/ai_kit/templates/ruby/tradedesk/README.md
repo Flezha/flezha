@@ -124,7 +124,7 @@ the runner with, and install it once:
 
 ```sh
 rake native gem
-gem install pkg/flezha-0.1.1-*.gem
+gem install pkg/flezha-0.2.0-*.gem
 ```
 
 `rake native gem` compiles the SDK's native library from the core's git tag, so

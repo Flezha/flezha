@@ -339,9 +339,9 @@ build it with the controller's toolchain. For the Docker image, that is the
 `plugin-builder` target of the controller's Dockerfile:
 
 ```sh
-$ docker build --target plugin-builder -t flezha/plugin-builder:0.1.1 \
+$ docker build --target plugin-builder -t flezha/plugin-builder:0.2.0 \
   -f deploy/docker/prod/Dockerfile.controller .
-$ docker run --rm -v "$PWD/my_plugin:/src" flezha/plugin-builder:0.1.1 \
+$ docker run --rm -v "$PWD/my_plugin:/src" flezha/plugin-builder:0.2.0 \
   sh -c 'mix deps.get && mix flezha.plugin.package'
 ```
 
