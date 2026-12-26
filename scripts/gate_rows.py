@@ -548,6 +548,9 @@ def _sdk_elixir():
                    "exec mix run --no-halt --no-deps-check -- smoke")]
 
 
+OSV = ["osv-scanner:go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1"]
+
+
 # Tag=budget in bytes: 300 MiB for the prod image, 450 MiB for runtime-dev (the
 # prod budget plus Node.js and the built testnet bundle).
 IMAGE_SIZE = r"""
@@ -601,11 +604,15 @@ GATES += (
          finding="status:1", tools=["protoc:apt install protobuf-compiler"]),
     # Known advisories in what the lockfiles pin. osv-scanner reads every lockfile in
     # the tree, submodules included; an accepted advisory goes in an osv-scanner.toml
-    # beside its lockfile, with a reason. cargo-audit adds what OSV does not list:
+    # beside its lockfile, with a reason. It resolves no manifest: one that names a Flezha
+    # version not published yet fails the scan. Java has no lockfile, so what its API module
+    # pulls in, and that module names no Flezha package, is resolved in a row of its own.
+    # cargo-audit adds what OSV does not list:
     # yanked crates.
     _bar("audit-osv", "audit", "osv-scanner", "scan", "source", "--recursive", ".",
-         finding="status:1", quiet=False,
-         tools=["osv-scanner:go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1"]),
+         "--no-resolve", finding="status:1", quiet=False, tools=OSV),
+    _bar("audit-osv-java", "audit", "osv-scanner", "scan", "source", "sdk/java/flezha-sdk-api",
+         finding="status:1", quiet=False, tools=OSV),
     *(_bar(row_id, "audit", "cargo", "audit", "--quiet", "--deny", "yanked", "--file", lock,
            quiet=False, tools=["cargo-audit:cargo install cargo-audit --locked"])
       for row_id, lock in (("audit-cargo", "Cargo.lock"),
