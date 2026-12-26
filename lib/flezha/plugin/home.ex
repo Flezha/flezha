@@ -137,14 +137,14 @@ defmodule Flezha.Plugin.Home do
   end
 
   @impl true
-  def handle_call(:copy, _from, %{copy: copy} = state) when is_pid(copy),
-    do: {:reply, {:ok, copy}, state}
-
-  def handle_call(:copy, _from, state) do
-    with {:ok, entry} <- current_entry(state),
+  def handle_call(:copy, _from, %{copy: copy} = state) do
+    # A copy that stopped may be seen dead before its exit arrives here.
+    with false <- is_pid(copy) and Process.alive?(copy),
+         {:ok, entry} <- current_entry(state),
          {:ok, state} <- start_copy(state, entry) do
       {:reply, {:ok, state.copy}, state}
     else
+      true -> {:reply, {:ok, copy}, state}
       {:error, _} = refused -> {:reply, refused, state}
     end
   end

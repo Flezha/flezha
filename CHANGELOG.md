@@ -86,6 +86,8 @@
   controller moves its relays at once instead of after the idle timeout.
 - A Python runner on the asyncio executor stops as soon as its work is done. It used to wait
   out the whole shutdown drain, five seconds by default, even when idle.
+- A relay bound to a `single` plugin right after its last relay left it is given the plugin's
+  next copy. The bind used to fail when it met the old copy while that was still stopping.
 
 ### Security
 

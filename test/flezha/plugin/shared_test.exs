@@ -367,6 +367,33 @@ defmodule FlezhaTest.Plugin.SharedTest do
     :ok = PluginManager.unbind_plugin(@namespace, "solo", a)
   end
 
+  test "a relay bound while the single copy stops gets the next one", %{server: server} do
+    a = relay("solo_b")
+    trades(server, %{}, "solo", true)
+    assert_receive {:ws_open, _}, 5_000
+    :ok = PluginManager.bind_plugin(@namespace, "solo", a)
+
+    # A copy leaves its group before it exits: from then on only its home names it.
+    [copy] = Directory.plugin_hosts(@namespace, "solo")
+    Directory.leave_plugin(copy, @namespace, "solo")
+    :sys.suspend(copy)
+    :ok = PluginManager.unbind_plugin(@namespace, "solo", a)
+    bound = Task.async(fn -> PluginManager.bind_plugin(@namespace, "solo", a) end)
+
+    assert NodeTestHelper.wait_until(
+             fn ->
+               {:messages, waiting} = Process.info(copy, :messages)
+               Enum.any?(waiting, &match?({:"$gen_call", _from, {:join, _target}}, &1))
+             end,
+             5_000
+           )
+
+    :sys.resume(copy)
+    assert :ok = Task.await(bound)
+    assert_receive {:ws_open, _}, 5_000
+    :ok = PluginManager.unbind_plugin(@namespace, "solo", a)
+  end
+
   describe "a retiring single copy" do
     setup %{server: server} do
       Process.flag(:trap_exit, true)

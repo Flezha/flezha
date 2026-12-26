@@ -114,21 +114,19 @@ defmodule Flezha.Plugin.Shared do
     # hand-over, which refuses, is passed over for its successor; one that
     # stopped when its last relay left is started again by the home.
     Enum.find_value(Directory.plugin_hosts(namespace, name), &joined(join_copy(&1, target))) ||
-      with({:ok, copy} <- home_copy(namespace, name), do: join_copy(copy, target))
+      join_started(fn -> home_copy(namespace, name) end, target)
   end
 
-  defp join_target(%Plugin{} = plugin, target) do
-    with {:ok, copy} <- locate(plugin) do
-      case join_copy(copy, target) do
-        # The copy stopped idle while the join waited on it; the next locate
-        # finds it gone and starts another.
-        {:error, {:unreachable, _}} ->
-          with {:ok, copy} <- locate(plugin), do: join_copy(copy, target)
+  defp join_target(%Plugin{} = plugin, target),
+    do: join_started(fn -> locate(plugin) end, target)
 
-        joined ->
-          joined
-      end
-    end
+  # A copy that stopped while the join waited on it is asked for once more: it
+  # is gone by then, so another is started.
+  defp join_started(start, target) do
+    with {:ok, copy} <- start.(),
+         {:error, {:unreachable, _}} <- join_copy(copy, target),
+         {:ok, copy} <- start.(),
+         do: join_copy(copy, target)
   end
 
   defp joined({:ok, _copy} = joined), do: joined
