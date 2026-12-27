@@ -2,8 +2,9 @@
 #
 # Publish a flezha controller image to Docker Hub.
 #
-# *User-driven, not invoked by CI.* Builds NATIVELY for the host CPU only
-# (no QEMU, no buildx --platform). Each invocation pushes a per-architecture
+# *Only a user publishes; CI builds and saves.* Builds NATIVELY for the host CPU
+# only (no QEMU, no buildx --platform), or takes an image CI built and saved, of
+# either architecture. Each publish pushes a per-architecture
 # tag, then rebuilds the shared manifest list (`:latest` / `:latest-dev`) from
 # whichever per-arch tags currently exist on Docker Hub — so building on amd64
 # updates the amd64 variant and building on arm64 updates the arm64 variant,
@@ -26,6 +27,8 @@
 #                                       #   (a pre-release version gets no :latest)
 #   scripts/publish-image.sh --prod     # same as default
 #   scripts/publish-image.sh --dev      # dev: :latest-dev-<arch> + :latest-dev manifest
+#   scripts/publish-image.sh --save <file.tar.gz>   # build the prod image and save it; no push
+#   scripts/publish-image.sh --image <file.tar.gz>  # publish a saved image; no build
 #   REPUBLISH=1 scripts/publish-image.sh  # overwrite an already-published version tag
 #
 # Caching: layer cache + the Dockerfile's `--mount=type=cache` mounts (fast
@@ -40,12 +43,17 @@ set -euo pipefail
 
 IMAGE="flezha/flezha"
 
+usage="Usage: $0 [--prod|--dev|--save <file.tar.gz>|--image <file.tar.gz>]"
 mode="prod"
+save=""
+saved=""
 case "${1:-}" in
   ""|--prod) mode="prod" ;;
   --dev)     mode="dev" ;;
-  -h|--help) echo "Usage: $0 [--prod|--dev]"; exit 0 ;;
-  *) echo "ERROR: unknown argument '$1' (expected --prod or --dev)" >&2; exit 1 ;;
+  --save)    save="$(realpath -m "${2:?$usage}")" ;;
+  --image)   saved="$(realpath -e "${2:?$usage}")" ;;
+  -h|--help) echo "$usage"; exit 0 ;;
+  *) echo "ERROR: unknown argument '$1'. $usage" >&2; exit 1 ;;
 esac
 
 case "$(uname -m)" in
@@ -70,20 +78,38 @@ fi
 
 [ -f "$dockerfile" ] || { echo "ERROR: $dockerfile not found (run from the flezha repo)" >&2; exit 1; }
 
+# A saved image names its own architecture, which need not be this host's.
+if [ -n "$saved" ]; then
+  loaded="$(docker load -i "$saved" | sed -n 's/^Loaded image: //p')"
+  arch="${loaded##*-}"
+  if [ "$loaded" != "$IMAGE:${families[0]}-$arch" ] || ! [[ "$arch" =~ ^(amd64|arm64)$ ]]; then
+    echo "ERROR: $saved holds '$loaded', not $IMAGE:${families[0]}-<arch>" >&2
+    exit 1
+  fi
+fi
+
 build_tag="$IMAGE:${families[0]}-$arch"
 
 # Per-arch, not the manifest list: the first arm64 publish after an amd64 one
 # must still go through. Checked before the build so the refusal is cheap.
-if [ "$mode" = "prod" ] && [ "${REPUBLISH:-0}" != "1" ] \
+if [ "$mode" = "prod" ] && [ -z "$save" ] && [ "${REPUBLISH:-0}" != "1" ] \
    && docker manifest inspect "$build_tag" >/dev/null 2>&1; then
   echo "ERROR: $build_tag is already published — version tags are immutable." >&2
   echo "       Bump 'version:' in mix.exs, or REPUBLISH=1 to overwrite a broken push." >&2
   exit 1
 fi
 
-echo "==> Building $build_tag ($mode, native $arch)"
-DOCKER_BUILDKIT=1 docker build --pull --provenance=false --sbom=false ${NO_CACHE:+--no-cache} -f "$dockerfile" -t "$build_tag" .
+if [ -z "$saved" ]; then
+  echo "==> Building $build_tag ($mode, native $arch)"
+  DOCKER_BUILDKIT=1 docker build --pull --provenance=false --sbom=false ${NO_CACHE:+--no-cache} -f "$dockerfile" -t "$build_tag" .
+fi
 echo "    size: $(docker image inspect "$build_tag" --format '{{.Size}}' | awk '{printf "%.1f MiB", $1/1024/1024}')"
+
+if [ -n "$save" ]; then
+  docker save "$build_tag" | gzip > "$save"
+  echo "Saved $build_tag to $save"
+  exit 0
+fi
 
 for family in "${families[@]}"; do
   arch_tag="$IMAGE:$family-$arch"

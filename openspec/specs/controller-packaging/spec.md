@@ -41,12 +41,16 @@ The image SHALL NOT contain Node.js, npm, TypeScript, the testnet TS source, the
 ### Requirement: Prod image SHALL be buildable for `linux/amd64` and `linux/arm64` only
 
 The controller image SHALL be published for exactly `linux/amd64` and `linux/arm64`,
-one architecture per publishing host. `make docker-publish` runs
+each built on a machine of that architecture. `make docker-publish` runs
 `scripts/publish-image.sh`, which builds the HOST architecture natively — no QEMU,
 no `buildx --platform` — pushes the per-arch tag `flezha/flezha:<family>-<arch>`,
 and then rebuilds the `<family>` manifest list from whichever of the `amd64` and
 `arm64` per-arch tags exist on Docker Hub, so publishing one architecture never
 overwrites the other. The script SHALL refuse any other `uname -m` before it builds.
+`--save <file>` SHALL build the prod image and save it without pushing, which is what
+`.github/workflows/release.yml` runs on each architecture; `--image <file>` SHALL publish
+such a file without building, from a host of either architecture, and SHALL refuse one
+that holds another version.
 `.github/workflows/docker.yml` builds the images on pull requests for the size gate
 and SHALL NOT push, keeping the script the single publisher of the manifest list.
 

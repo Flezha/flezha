@@ -9,8 +9,8 @@ name: Nightly E2E
 #
 # Nightly rather than per-PR: these cases boot real runners and peer BEAMs, so
 # they are slow and inherently more timing-sensitive than the unit suite. Also
-# runnable on demand (`workflow_dispatch`) before a release, against any SDK
-# runtime that carries a conformance manifest.
+# runnable on demand (`workflow_dispatch`), against any SDK runtime that carries
+# a conformance manifest, and part of preparing a release (`release.yml`).
 #
 # The schedule tests `dev`, where work lands; a dispatch tests the ref it was
 # dispatched on.
@@ -20,6 +20,7 @@ name: Nightly E2E
 # uncaptured error-level line is still a finding here.
 
 on:
+  workflow_call:
   schedule:
     # 02:30 UTC daily.
     - cron: "30 2 * * *"
@@ -46,9 +47,9 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
-  # One job per SDK runtime, so a red job names the SDK that broke. The
-  # schedule runs Rust, Java and Elixir; a dispatch can pick any runtime that
-  # carries a conformance manifest, and `all` is every one of them. The
+  # One job per SDK runtime, so a red job names the SDK that broke. Every
+  # runtime that carries a conformance manifest runs, unless a dispatch picks
+  # one: a broken SDK shows the next morning, not on release day. The
   # runtimes are read from the manifests, so a manifest is the only place a
   # runtime is added.
   matrix:
@@ -56,7 +57,6 @@ jobs:
     outputs:
       runtimes: ${{ steps.pick.outputs.runtimes }}
     env:
-      SCHEDULE: '["rust","java","elixir"]'
       INPUT: ${{ github.event.inputs.runtime }}
     steps:
       # The test apps are links into the SDK submodules.
@@ -70,8 +70,7 @@ jobs:
           manifests=$(for m in test/apps/*_runner/conformance.json; do
             m=${m#test/apps/}; echo "${m%_runner/conformance.json}"; done)
           case "$INPUT" in
-            "") runtimes=$SCHEDULE ;;
-            all) runtimes=$(jq -Rnc '[inputs]' <<<"$manifests") ;;
+            ""|all) runtimes=$(jq -Rnc '[inputs]' <<<"$manifests") ;;
             *) grep -qx -- "$INPUT" <<<"$manifests" ||
                  { echo "::error::no conformance manifest for runtime $INPUT"; exit 1; }
                runtimes=$(jq -Rnc '[inputs]' <<<"$INPUT") ;;

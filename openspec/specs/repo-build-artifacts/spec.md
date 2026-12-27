@@ -74,7 +74,11 @@ against a host-triple-only tree, with no network access.
 
 ### Requirement: A release SHALL publish every supported triple
 
-A tag matching the release pattern SHALL trigger a CI workflow that cross-builds
+A push to `main` whose version carries no tag yet SHALL prepare that release: the
+release workflow SHALL build everything a release publishes and run every test tier
+under every SDK runtime, and SHALL publish nothing. A tag matching the release
+pattern SHALL attach the files the green run of that same commit built; when there is
+none, the tag's own run SHALL build them first. The build cross-builds
 `flz_core_ffi` for all five supported triples with the `jni` feature and again
 with the `napi` feature, builds the `abi3` wheels and the free-threaded wheels
 for the five triples, builds a precompiled Ruby gem for each of the five
@@ -90,7 +94,19 @@ The workflow SHALL attach nothing to the release until every build and check it
 runs has passed. A tag whose version carries a `-` SHALL make a pre-release.
 
 Pull-request CI SHALL NOT cross-compile any non-host triple. The five-triple
-matrix SHALL run on release tags only.
+matrix SHALL run for a release only: when it is prepared, on a tag nothing was
+prepared for, or when dispatched by hand.
+
+#### Scenario: A prepared release publishes without building
+
+- **GIVEN** a commit on `main` whose release run is green
+- **WHEN** the release tag is pushed on that commit
+- **THEN** no build job SHALL run, and the GitHub Release SHALL carry the files that run built
+
+#### Scenario: Preparing publishes nothing
+
+- **WHEN** a commit with a version that has no tag is pushed to `main`
+- **THEN** the workflow SHALL build and test it, and SHALL create no GitHub Release
 
 #### Scenario: A release tag publishes the full matrix
 

@@ -1,0 +1,34 @@
+name: Release retry
+
+# GitHub cancels a job no machine picked up in time, which happens to the Mac
+# ones when it is short of them. Such a job never ran a step, so running it again
+# hides nothing. A job that ran and failed is left for a person, and a run a newer
+# push replaced ends as cancelled, not failed, so it stays stopped.
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 6
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          count() {
+            gh api --paginate "repos/$GH_REPO/actions/runs/$RUN/jobs?filter=latest&per_page=100" \
+              --jq ".jobs[] | select($1) | .name" | wc -l
+          }
+          never_ran=$(count '.conclusion == "cancelled" and (.steps | length) == 0')
+          ran=$(count '(.conclusion == "failure" or .conclusion == "cancelled") and (.steps | length) > 0')
+          echo "never picked up: $never_ran, ran and did not pass: $ran"
+          if [ "$never_ran" -gt 0 ] && [ "$ran" -eq 0 ]; then gh run rerun "$RUN" --failed; fi

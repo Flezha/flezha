@@ -8,8 +8,7 @@
 #   1a. flz-fake-controller (feature "fake-controller") for all 5 platforms ->
 #      _build/.dist/tools/<sdk-dir>/flz-fake-controller
 #   1f. the Elixir SDK's native library (flz_core_beam) for all 5 platforms, packed
-#      as rustler_precompiled downloads it, with the checksum file the package
-#      carries -> _build/.dist/elixir-nifs/
+#      as rustler_precompiled downloads it -> _build/.dist/elixir-nifs/
 #   1b. The contract set (test/fixtures/contract.txt) as one archive, staged
 #      by --stage-release only: it is files already in the tree, not a build.
 #   1g. Each SDK language's example projects (priv/ai_kit/templates/), the
@@ -57,6 +56,11 @@
 #             Build or stage only these of the five triples, and leave out the
 #             two fat jars, which carry all five. A set this narrow is a
 #             pre-release for the SDK repositories' CI, never a release.
+#   --parts <part>[,<part>...]
+#             Build only these parts: native, node, wheels, gems, packages (the
+#             npm packages, the PHP libraries and the two fat jars, from native
+#             and node output already on disk) and plugins. CI builds each on a
+#             machine of its own; the default is all of them, in that order.
 #
 # FLEZHA_GIT_MIRROR, when set, is a directory of bare repositories named as on
 # GitHub (`flezha`, `flezha_ruby_sdk.git`, ...). Cargo takes the core's tag, and
@@ -89,12 +93,15 @@ cd "${REPO_ROOT}"
 MODE="host"
 STAGE_RELEASE_DIR=""
 TRIPLES=""
+ALL_PARTS="native,node,wheels,gems,packages,plugins"
+PARTS="${ALL_PARTS}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --host)   MODE="host"; shift ;;
     --docker) MODE="docker"; shift ;;
     --stage-release) MODE="stage-release"; STAGE_RELEASE_DIR="$2"; shift 2 ;;
     --triples) TRIPLES="$2"; shift 2 ;;
+    --parts)  PARTS="$2"; shift 2 ;;
     -h|--help)
       grep '^#' "$0" | sed 's/^# \{0,1\}//'
       exit 0
@@ -105,6 +112,11 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+for part in ${PARTS//,/ }; do
+  [[ ",${ALL_PARTS}," == *",${part},"* ]] || { echo "--parts: ${part} is not one of: ${ALL_PARTS}" >&2; exit 1; }
+done
+wants() { [[ ",${PARTS}," == *",$1,"* ]]; }
 
 # ---------------------------------------------------------------------------
 # Docker mode: re-exec the script inside the pinned container.
@@ -134,7 +146,7 @@ if [[ "${MODE}" == "docker" ]]; then
     -e MAVEN_OPTS="-Dmaven.repo.local=/cache/m2/repository" \
     -w /flezha \
     "${IMAGE}" \
-    bash -c 'mkdir -p "$HOME" "$CARGO_TARGET_DIR" /cache/m2/repository && exec scripts/build-dist.sh --host ${1:+--triples "$1"}' _ "${TRIPLES}"
+    bash -c 'mkdir -p "$HOME" "$CARGO_TARGET_DIR" /cache/m2/repository && exec scripts/build-dist.sh --host --parts "$2" ${1:+--triples "$1"}' _ "${TRIPLES}" "${PARTS}"
 fi
 
 # ---------------------------------------------------------------------------
@@ -175,7 +187,7 @@ wheel_tiers() {
   done
 }
 # The Elixir SDK's native library archives, and the checksum file the package
-# carries beside them.
+# carries, which staging writes from them.
 ELIXIR_NIFS_OUT="${REPO_ROOT}/_build/.dist/elixir-nifs"
 ELIXIR_NIF_CHECKSUMS="checksum-Elixir.Flezha.SDK.Native.exs"
 # The controller archives: named, packed and checked by their own script, so
@@ -401,7 +413,15 @@ PY
     nif="$(elixir_nif_name "${t}" "${RELEASE_VERSION}").tar.gz"
     stage_asset "${ELIXIR_NIFS_OUT}/${nif}" "${nif}"
   done
-  stage_asset "${ELIXIR_NIFS_OUT}/${ELIXIR_NIF_CHECKSUMS}" "${ELIXIR_NIF_CHECKSUMS}"
+  {
+    echo "%{"
+    ( cd "${STAGE_RELEASE_DIR}" && for t in "${ALL_TRIPLES[@]}"; do
+        nif="$(elixir_nif_name "${t}" "${RELEASE_VERSION}").tar.gz"
+        [[ ! -f "${nif}" ]] || sha256sum "${nif}"
+      done ) | sed -E 's/^([0-9a-f]+)  (.*)$/  "\2" => "sha256:\1"/; $!s/$/,/'
+    echo "}"
+  } > "${STAGE_RELEASE_DIR}/${ELIXIR_NIF_CHECKSUMS}"
+  assets+=("${ELIXIR_NIF_CHECKSUMS}")
   if [[ -z "${TRIPLES}" ]]; then
     stage_asset "${SDK_DIST}/flezha-sdk.jar" "flezha-sdk.jar"
     stage_asset "${TEST_APP_DIST}/java_runner.jar" "java_runner.jar"
@@ -446,16 +466,20 @@ fi
 # ---------------------------------------------------------------------------
 require_cmd cargo  "install via rustup: https://rustup.rs"
 require_cmd rustup "install via rustup: https://rustup.rs"
-require_cmd mvn    "install Maven 3.8+"
-require_cmd java   "install JDK 21"
+if wants packages && [[ -z "${TRIPLES}" ]]; then
+  require_cmd mvn    "install Maven 3.8+"
+  require_cmd java   "install JDK 21"
+fi
 require_cmd python3 "install python3 + python3-venv"
 
 # ---------------------------------------------------------------------------
 # 1-3. cargo-zigbuild, zig and the rustup target of every triple.
 # ---------------------------------------------------------------------------
-step "ensuring cargo-zigbuild, zig and the rustup targets"
-PATH="$("${SCRIPT_DIR}/ensure-zig.sh" "${ALL_TRIPLES[@]}"):${PATH}"
-export PATH
+if wants native || wants node || wants wheels; then
+  step "ensuring cargo-zigbuild, zig and the rustup targets"
+  PATH="$("${SCRIPT_DIR}/ensure-zig.sh" "${ALL_TRIPLES[@]}"):${PATH}"
+  export PATH
+fi
 
 # ---------------------------------------------------------------------------
 # 4. Build the native crates for each target and stage into resources/.
@@ -491,16 +515,18 @@ stage_built() {
   echo "  -> ${dst}"
 }
 
-for t in "${ALL_TRIPLES[@]}"; do
-  step "building flz_core_ffi for ${t}"
-  cargo_for_triple "${t}" -p flz_core_ffi --features jni
-  stage_built "${t}" "${TRIPLE_TO_PREFIX[${t}]}flz_core_ffi.${TRIPLE_TO_EXT[${t}]}" \
-              "${NATIVE_OUT}/${TRIPLE_TO_DIR[${t}]}/libflz_core_ffi.${TRIPLE_TO_EXT[${t}]}"
-  # The Go SDK links the static library through cgo, on Linux and macOS.
-  if go_static_triple "${t}"; then
-    stage_built "${t}" "libflz_core_ffi.a" "${NATIVE_OUT}/${TRIPLE_TO_DIR[${t}]}/libflz_core_ffi.a"
-  fi
-done
+if wants native; then
+  for t in "${ALL_TRIPLES[@]}"; do
+    step "building flz_core_ffi for ${t}"
+    cargo_for_triple "${t}" -p flz_core_ffi --features jni
+    stage_built "${t}" "${TRIPLE_TO_PREFIX[${t}]}flz_core_ffi.${TRIPLE_TO_EXT[${t}]}" \
+                "${NATIVE_OUT}/${TRIPLE_TO_DIR[${t}]}/libflz_core_ffi.${TRIPLE_TO_EXT[${t}]}"
+    # The Go SDK links the static library through cgo, on Linux and macOS.
+    if go_static_triple "${t}"; then
+      stage_built "${t}" "libflz_core_ffi.a" "${NATIVE_OUT}/${TRIPLE_TO_DIR[${t}]}/libflz_core_ffi.a"
+    fi
+  done
+fi
 
 # ---------------------------------------------------------------------------
 # 4a. The fake controller, one per triple.
@@ -511,42 +537,36 @@ done
 #     and the ABI scenario read one module, so a tier that passes out there and
 #     the suite here cannot be measuring two different wires.
 # ---------------------------------------------------------------------------
-for t in "${ALL_TRIPLES[@]}"; do
-  step "building flz-fake-controller for ${t}"
-  cargo_for_triple "${t}" -p flz_core_ffi --features fake-controller --bin flz-fake-controller
-  bin="flz-fake-controller${TRIPLE_TO_BIN_EXT[${t}]}"
-  stage_built "${t}" "${bin}" "${TOOLS_OUT}/${TRIPLE_TO_DIR[${t}]}/${bin}"
-done
+if wants native; then
+  for t in "${ALL_TRIPLES[@]}"; do
+    step "building flz-fake-controller for ${t}"
+    cargo_for_triple "${t}" -p flz_core_ffi --features fake-controller --bin flz-fake-controller
+    bin="flz-fake-controller${TRIPLE_TO_BIN_EXT[${t}]}"
+    stage_built "${t}" "${bin}" "${TOOLS_OUT}/${TRIPLE_TO_DIR[${t}]}/${bin}"
+  done
+fi
 
 # ---------------------------------------------------------------------------
 # 4f. The Elixir SDK's native library, one per triple.
 #
 #     Each archive holds the library under the archive's own name, which is
-#     what `rustler_precompiled` extracts and loads, and the checksum file is
-#     the map the package verifies a download against. An SDK release copies
-#     that file into the package; a triple it names no archive for builds from
-#     source.
+#     what `rustler_precompiled` extracts and loads. The checksum file the
+#     package verifies a download against is written by --stage-release; a
+#     triple it names no archive for builds from source.
 # ---------------------------------------------------------------------------
-rm -rf "${ELIXIR_NIFS_OUT}"
-mkdir -p "${ELIXIR_NIFS_OUT}"
-elixir_checksums=()
-for t in "${ALL_TRIPLES[@]}"; do
-  step "building flz_core_beam for ${t}"
-  cargo_for_triple "${t}" -p flz_core_beam
-  nif="$(elixir_nif_name "${t}" "${RELEASE_VERSION}")"
-  stage_built "${t}" "${TRIPLE_TO_PREFIX[${t}]}flz_core_beam.${TRIPLE_TO_EXT[${t}]}" \
-              "${ELIXIR_NIFS_OUT}/${nif}"
-  tar -czf "${ELIXIR_NIFS_OUT}/${nif}.tar.gz" -C "${ELIXIR_NIFS_OUT}" "${nif}"
-  rm "${ELIXIR_NIFS_OUT}/${nif}"
-  sum="$(sha256sum "${ELIXIR_NIFS_OUT}/${nif}.tar.gz" | cut -d' ' -f1)"
-  elixir_checksums+=("  \"${nif}.tar.gz\" => \"sha256:${sum}\"")
-done
-{
-  echo "%{"
-  ( IFS=$'\n'; echo "${elixir_checksums[*]}" ) | sed '$!s/$/,/'
-  echo "}"
-} > "${ELIXIR_NIFS_OUT}/${ELIXIR_NIF_CHECKSUMS}"
-echo "  -> ${ELIXIR_NIFS_OUT}/${ELIXIR_NIF_CHECKSUMS}"
+if wants native; then
+  rm -rf "${ELIXIR_NIFS_OUT}"
+  mkdir -p "${ELIXIR_NIFS_OUT}"
+  for t in "${ALL_TRIPLES[@]}"; do
+    step "building flz_core_beam for ${t}"
+    cargo_for_triple "${t}" -p flz_core_beam
+    nif="$(elixir_nif_name "${t}" "${RELEASE_VERSION}")"
+    stage_built "${t}" "${TRIPLE_TO_PREFIX[${t}]}flz_core_beam.${TRIPLE_TO_EXT[${t}]}" \
+                "${ELIXIR_NIFS_OUT}/${nif}"
+    tar -czf "${ELIXIR_NIFS_OUT}/${nif}.tar.gz" -C "${ELIXIR_NIFS_OUT}" "${nif}"
+    rm "${ELIXIR_NIFS_OUT}/${nif}"
+  done
+fi
 
 # ---------------------------------------------------------------------------
 # 4c. The Node addons, one per row of the package's own platform table, and
@@ -557,46 +577,53 @@ echo "  -> ${ELIXIR_NIFS_OUT}/${ELIXIR_NIF_CHECKSUMS}"
 #     is named and skipped rather than filled with a binary of the wrong ABI,
 #     and `--stage-release` refuses the incomplete set by name.
 # ---------------------------------------------------------------------------
-step "building the Node addons"
-require_cmd node "install Node 20+"
 # What this host cannot produce, collected across the Node, Python and Ruby arms
 # and reported once. A release takes each from the job that runs on the right host.
 UNBUILDABLE=()
 
-( cd "${REPO_ROOT}/sdk/node" && npm ci --no-audit --no-fund --silent && node scripts/build.mjs )
+# The platform table and the packing script both come from the built package.
+if wants node || wants packages; then
+  step "building the Node package"
+  require_cmd node "install Node 20+"
+  ( cd "${REPO_ROOT}/sdk/node" && npm ci --no-audit --no-fund --silent && node scripts/build.mjs )
+fi
 
-while IFS='|' read -r suffix target; do
-  [[ -n "${suffix}" ]] || continue
-  echo
-  bold "── building the ${suffix} addon (${target})"
-  if ! rustup target list --installed 2>/dev/null | grep -qx "${target}"; then
-    rustup target add "${target}" || true
-  fi
-  if ! cargo_for_triple "${target}" -p flz_core_ffi --features napi; then
-    red "  cannot build ${target} on this host; the ${suffix} addon is not staged"
-    UNBUILDABLE+=("${suffix} (${target})")
-    continue
-  fi
-  case "${target}" in
-    *windows*) built="flz_core_ffi.dll" ;;
-    *apple*)   built="libflz_core_ffi.dylib" ;;
-    *)         built="libflz_core_ffi.so" ;;
-  esac
-  stage_built "${target}" "${built}" "${NODE_ADDONS_OUT}/${suffix}/flz_core_ffi.node"
-done < <(node_platforms)
+if wants node; then
+  while IFS='|' read -r suffix target; do
+    [[ -n "${suffix}" ]] || continue
+    echo
+    bold "── building the ${suffix} addon (${target})"
+    if ! rustup target list --installed 2>/dev/null | grep -qx "${target}"; then
+      rustup target add "${target}" || true
+    fi
+    if ! cargo_for_triple "${target}" -p flz_core_ffi --features napi; then
+      red "  cannot build ${target} on this host; the ${suffix} addon is not staged"
+      UNBUILDABLE+=("${suffix} (${target})")
+      continue
+    fi
+    case "${target}" in
+      *windows*) built="flz_core_ffi.dll" ;;
+      *apple*)   built="libflz_core_ffi.dylib" ;;
+      *)         built="libflz_core_ffi.so" ;;
+    esac
+    stage_built "${target}" "${built}" "${NODE_ADDONS_OUT}/${suffix}/flz_core_ffi.node"
+  done < <(node_platforms)
+fi
 
-step "packing the per-platform Node packages"
-( cd "${REPO_ROOT}/sdk/node" \
-  && node scripts/platform-package.mjs "${NODE_ADDONS_OUT}" "${NODE_PACKAGES_OUT}" )
+if wants packages; then
+  step "packing the per-platform Node packages"
+  ( cd "${REPO_ROOT}/sdk/node" \
+    && node scripts/platform-package.mjs "${NODE_ADDONS_OUT}" "${NODE_PACKAGES_OUT}" )
 
-# `npm pack` on each, so a release asset is one file with one checksum. The
-# tarball npm publishes and the tarball the release carries are then the same
-# bytes, which is the only way a consumer can check what they installed.
-for package in "${NODE_PACKAGES_OUT}"/*/; do
-  [[ -d "${package}" ]] || continue
-  ( cd "${package}" && npm pack --pack-destination "${NODE_PACKAGES_OUT}" --silent >/dev/null )
-  echo "  -> $(basename "${package%/}").tgz"
-done
+  # `npm pack` on each, so a release asset is one file with one checksum. The
+  # tarball npm publishes and the tarball the release carries are then the same
+  # bytes, which is the only way a consumer can check what they installed.
+  for package in "${NODE_PACKAGES_OUT}"/*/; do
+    [[ -d "${package}" ]] || continue
+    ( cd "${package}" && npm pack --pack-destination "${NODE_PACKAGES_OUT}" --silent >/dev/null )
+    echo "  -> $(basename "${package%/}").tgz"
+  done
+fi
 
 # ---------------------------------------------------------------------------
 # 4d. The `abi3` wheels.
@@ -612,31 +639,33 @@ done
 #     day-to-day loop does not: `scripts/build-python-sdk.sh` builds the
 #     feature from the workspace and copies the library into the package.
 # ---------------------------------------------------------------------------
-step "building the wheels"
-MATURIN="${REPO_ROOT}/sdk/python/.venv/bin/maturin"
-if [[ ! -x "${MATURIN}" ]]; then
-  red "maturin is not installed at ${MATURIN}"
-  red "  scripts/build-python-sdk.sh creates the venv; then: .venv/bin/pip install maturin"
-  exit 1
+if wants wheels; then
+  step "building the wheels"
+  MATURIN="${REPO_ROOT}/sdk/python/.venv/bin/maturin"
+  if [[ ! -x "${MATURIN}" ]]; then
+    red "maturin is not installed at ${MATURIN}"
+    red "  scripts/build-python-sdk.sh creates the venv; then: .venv/bin/pip install maturin"
+    exit 1
+  fi
+  for v in "${FREE_THREADED_PYTHONS[@]}"; do
+    require_cmd "python${v}" "install the free-threaded CPython ${v%t} build"
+  done
+  mkdir -p "${WHEELS_OUT}"
+  for t in "${ALL_TRIPLES[@]}"; do
+    cross=()
+    [[ "${t}" == "${HOST_TRIPLE}" ]] || cross=(--zig)
+    while IFS='|' read -r tag args; do
+      echo
+      bold "── building the ${t} ${tag} wheel"
+      read -ra tier_args <<< "${args}"
+      if ! ( cd "${REPO_ROOT}/sdk/python" &&
+             "${MATURIN}" build --release --target "${t}" --out "${WHEELS_OUT}" "${cross[@]}" "${tier_args[@]}" ); then
+        red "  cannot build the ${t} ${tag} wheel on this host"
+        UNBUILDABLE+=("the ${t} ${tag} wheel")
+      fi
+    done < <(wheel_tiers)
+  done
 fi
-for v in "${FREE_THREADED_PYTHONS[@]}"; do
-  require_cmd "python${v}" "install the free-threaded CPython ${v%t} build"
-done
-mkdir -p "${WHEELS_OUT}"
-for t in "${ALL_TRIPLES[@]}"; do
-  cross=()
-  [[ "${t}" == "${HOST_TRIPLE}" ]] || cross=(--zig)
-  while IFS='|' read -r tag args; do
-    echo
-    bold "── building the ${t} ${tag} wheel"
-    read -ra tier_args <<< "${args}"
-    if ! ( cd "${REPO_ROOT}/sdk/python" &&
-           "${MATURIN}" build --release --target "${t}" --out "${WHEELS_OUT}" "${cross[@]}" "${tier_args[@]}" ); then
-      red "  cannot build the ${t} ${tag} wheel on this host"
-      UNBUILDABLE+=("the ${t} ${tag} wheel")
-    fi
-  done < <(wheel_tiers)
-done
 
 # ---------------------------------------------------------------------------
 # 4e. The precompiled Ruby gems.
@@ -652,33 +681,35 @@ done
 #     submodule's `.git` names a directory outside it, so git fails in the
 #     container. The export is also what keeps local edits out of a release.
 # ---------------------------------------------------------------------------
-step "building the Ruby platform gems"
-require_cmd docker "install Docker"
-require_cmd rb-sys-dock "gem install rb_sys at the version sdk/ruby/flezha.gemspec pins"
-RUBY_GEM_SOURCE="${REPO_ROOT}/_build/.dist/ruby-gem-source"
-rm -rf "${RUBY_GEM_SOURCE}"
-mkdir -p "${RUBY_GEM_SOURCE}" "${RUBY_GEMS_OUT}"
-git -C "${REPO_ROOT}/sdk/ruby" archive HEAD | tar -x -C "${RUBY_GEM_SOURCE}"
-# The container sees only the gem's directory and none of this environment, so
-# it gets its own copy of the mirror and is told to use it before the build.
-dock_prelude=()
-if [[ -n "${FLEZHA_GIT_MIRROR:-}" ]]; then
-  mkdir -p "${RUBY_GEM_SOURCE}/tmp"
-  cp -r "${FLEZHA_GIT_MIRROR}" "${RUBY_GEM_SOURCE}/tmp/git-mirror"
-  dock_prelude=(-- "export CARGO_NET_GIT_FETCH_WITH_CLI=true && git config --global url.file://${RUBY_GEM_SOURCE}/tmp/git-mirror/.insteadOf ${ORG_GIT_URL}")
-fi
-for t in "${ALL_TRIPLES[@]}"; do
-  platform="${TRIPLE_TO_GEM_PLATFORM[${t}]}"
-  echo
-  bold "── building the ${platform} gem"
-  if ( cd "${RUBY_GEM_SOURCE}" &&
-       rb-sys-dock --platform "${platform}" --ruby-versions "${RUBY_GEM_MINORS}" --build "${dock_prelude[@]}" ); then
-    cp -f "${RUBY_GEM_SOURCE}/pkg/flezha-${GEM_VERSION}-${platform}.gem" "${RUBY_GEMS_OUT}/"
-  else
-    red "  cannot build the ${platform} gem on this host"
-    UNBUILDABLE+=("the ${platform} gem")
+if wants gems; then
+  step "building the Ruby platform gems"
+  require_cmd docker "install Docker"
+  require_cmd rb-sys-dock "gem install rb_sys at the version sdk/ruby/flezha.gemspec pins"
+  RUBY_GEM_SOURCE="${REPO_ROOT}/_build/.dist/ruby-gem-source"
+  rm -rf "${RUBY_GEM_SOURCE}"
+  mkdir -p "${RUBY_GEM_SOURCE}" "${RUBY_GEMS_OUT}"
+  git -C "${REPO_ROOT}/sdk/ruby" archive HEAD | tar -x -C "${RUBY_GEM_SOURCE}"
+  # The container sees only the gem's directory and none of this environment, so
+  # it gets its own copy of the mirror and is told to use it before the build.
+  dock_prelude=()
+  if [[ -n "${FLEZHA_GIT_MIRROR:-}" ]]; then
+    mkdir -p "${RUBY_GEM_SOURCE}/tmp"
+    cp -r "${FLEZHA_GIT_MIRROR}" "${RUBY_GEM_SOURCE}/tmp/git-mirror"
+    dock_prelude=(-- "export CARGO_NET_GIT_FETCH_WITH_CLI=true && git config --global url.file://${RUBY_GEM_SOURCE}/tmp/git-mirror/.insteadOf ${ORG_GIT_URL}")
   fi
-done
+  for t in "${ALL_TRIPLES[@]}"; do
+    platform="${TRIPLE_TO_GEM_PLATFORM[${t}]}"
+    echo
+    bold "── building the ${platform} gem"
+    if ( cd "${RUBY_GEM_SOURCE}" &&
+         rb-sys-dock --platform "${platform}" --ruby-versions "${RUBY_GEM_MINORS}" --build "${dock_prelude[@]}" ); then
+      cp -f "${RUBY_GEM_SOURCE}/pkg/flezha-${GEM_VERSION}-${platform}.gem" "${RUBY_GEMS_OUT}/"
+    else
+      red "  cannot build the ${platform} gem on this host"
+      UNBUILDABLE+=("the ${platform} gem")
+    fi
+  done
+fi
 
 if (( ${#UNBUILDABLE[@]} > 0 )); then
   red "these artefacts need a host this one is not:"
@@ -695,20 +726,22 @@ fi
 #     thread-safety times triple. Copied from what step 4 already built rather
 #     than rebuilt, so the two distributions cannot carry different cores.
 # ---------------------------------------------------------------------------
-step "staging the native libraries into the PHP package"
-for t in "${ALL_TRIPLES[@]}"; do
-  dir="${TRIPLE_TO_DIR[${t}]}"
-  ext="${TRIPLE_TO_EXT[${t}]}"
-  mkdir -p "${PHP_NATIVE_OUT}/${dir}"
-  cp "${NATIVE_OUT}/${dir}/libflz_core_ffi.${ext}" \
-     "${PHP_NATIVE_OUT}/${dir}/${TRIPLE_TO_PREFIX[${t}]}flz_core_ffi.${ext}"
-  echo "  -> ${PHP_NATIVE_OUT}/${dir}"
-done
+if wants packages; then
+  step "staging the native libraries into the PHP package"
+  for t in "${ALL_TRIPLES[@]}"; do
+    dir="${TRIPLE_TO_DIR[${t}]}"
+    ext="${TRIPLE_TO_EXT[${t}]}"
+    mkdir -p "${PHP_NATIVE_OUT}/${dir}"
+    cp "${NATIVE_OUT}/${dir}/libflz_core_ffi.${ext}" \
+       "${PHP_NATIVE_OUT}/${dir}/${TRIPLE_TO_PREFIX[${t}]}flz_core_ffi.${ext}"
+    echo "  -> ${PHP_NATIVE_OUT}/${dir}"
+  done
+fi
 
 if [[ -n "${TRIPLES}" ]]; then
   # The triples were chosen, so anything among them that did not build failed.
   (( ${#UNBUILDABLE[@]} == 0 )) || exit 1
-  green "Built the ${TRIPLES} artefacts; the fat jars need all five triples and were left out."
+  green "Built the ${TRIPLES} artefacts (${PARTS}); the fat jars and the plugins are left out of a --triples set."
   exit 0
 fi
 
@@ -717,26 +750,30 @@ fi
 #    every triple was just built above, so it stages nothing and fetches
 #    nothing).
 # ---------------------------------------------------------------------------
-step "building SDK fat jar"
-# `clean` keeps the published jar a cold build: the resources plugin copies into
-# target/classes and never deletes, so a native triple removed from the source
-# tree would otherwise still ship.
-mvn -B -q -f sdk/java/pom.xml -P native-build -DskipTests clean install
+if wants packages; then
+  step "building SDK fat jar"
+  # `clean` keeps the published jar a cold build: the resources plugin copies into
+  # target/classes and never deletes, so a native triple removed from the source
+  # tree would otherwise still ship.
+  mvn -B -q -f sdk/java/pom.xml -P native-build -DskipTests clean install
 
-mkdir -p "${SDK_DIST}"
-cp -f sdk/java/flezha-sdk/target/flezha-sdk-*.jar "${SDK_DIST}/flezha-sdk.jar"
-echo "  -> ${SDK_DIST}/flezha-sdk.jar"
+  mkdir -p "${SDK_DIST}"
+  cp -f sdk/java/flezha-sdk/target/flezha-sdk-*.jar "${SDK_DIST}/flezha-sdk.jar"
+  echo "  -> ${SDK_DIST}/flezha-sdk.jar"
+fi
 
 # ---------------------------------------------------------------------------
 # 6. Build the test runner fat jar.
 # ---------------------------------------------------------------------------
-step "building test runner fat jar"
-mvn -B -q -f test/apps/java_runner/pom.xml -DskipTests clean package
+if wants packages; then
+  step "building test runner fat jar"
+  mvn -B -q -f test/apps/java_runner/pom.xml -DskipTests clean package
 
-mkdir -p "${TEST_APP_DIST}"
-cp -f test/apps/java_runner/target/java_runner.jar \
-      "${TEST_APP_DIST}/java_runner.jar"
-echo "  -> ${TEST_APP_DIST}/java_runner.jar"
+  mkdir -p "${TEST_APP_DIST}"
+  cp -f test/apps/java_runner/target/java_runner.jar \
+        "${TEST_APP_DIST}/java_runner.jar"
+  echo "  -> ${TEST_APP_DIST}/java_runner.jar"
+fi
 
 # ---------------------------------------------------------------------------
 # 7. Each bundled plugin's package, left out of a --triples set like the jars.
@@ -748,7 +785,7 @@ echo "  -> ${TEST_APP_DIST}/java_runner.jar"
 #     committed, which keeps local edits out of a release. The container runs
 #     as root, so it hands what it wrote back to this user.
 # ---------------------------------------------------------------------------
-if [[ -z "${TRIPLES}" ]]; then
+if wants plugins; then
   step "packaging the bundled plugins"
   require_cmd docker "install Docker"
   PLUGIN_SOURCE="${REPO_ROOT}/_build/.dist/plugin-source"

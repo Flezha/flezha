@@ -95,6 +95,10 @@ mounts (fast incremental Rust/Elixir) and `--pull` to refresh base images. Pass
 `NO_CACHE=1 scripts/publish-image.sh` to force a clean rebuild when bumping the
 base image or toolchain.
 
+A release's images are built by `.github/workflows/release.yml` on a machine of
+each architecture and saved with its run; `scripts/publish-image.sh --image
+<file>` publishes such a file from any host, without building.
+
 ## Export Docker Image
 
 ```bash

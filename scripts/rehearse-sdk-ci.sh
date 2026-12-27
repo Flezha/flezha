@@ -71,12 +71,7 @@ mkdir -p "${LOGS}"
 version="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
 triple="$(rustc -vV | awk '/^host:/ { print $2 }')"
 mirror="${work}/mirror"
-git clone -q --bare "${REPO_ROOT}" "${mirror}/flezha"
-git -C "${mirror}/flezha" tag "v${version}" HEAD
-while read -r key url; do
-  path="$(git config -f .gitmodules --get "${key%.url}.path")"
-  git clone -q --bare "${path}" "${mirror}/${url##*/}"
-done < <(git config -f .gitmodules --get-regexp '\.url$')
+scripts/git-mirror.sh "${mirror}"
 
 if [[ -z "${RELEASE}" ]]; then
   echo "== building the ${triple} release against a local v${version} (log: ${LOGS}/release.log)"

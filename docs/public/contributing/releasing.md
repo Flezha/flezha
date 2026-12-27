@@ -13,21 +13,28 @@ the tests read only the native library for your own platform, which
 | The Java SDK jar, with the five native libraries inside | `sdk/java/flezha-sdk/dist/flezha-sdk.jar` |
 | The Java test runner jar | `test/apps/java_runner/dist/java_runner.jar` |
 
-## On a version tag
+## Built ahead, published on the tag
 
-Pushing a `v*` tag, or creating a GitHub release with a new one, runs
-`.github/workflows/release.yml`:
+`.github/workflows/release.yml` prepares a release before it is one. A push to
+`main` whose version has no tag yet builds everything below and runs every test
+tier under every SDK, and publishes nothing. Pushing the `v*` tag on that commit,
+or creating a GitHub release with it, then only attaches the files the green run
+built, which takes about a minute. GitHub keeps them for 90 days. A tag on a
+commit nobody prepared builds for itself first.
 
 1. The controller archive is built on a Linux, an Apple Silicon and an Intel
    Mac runner, and each runs `scripts/release-archive.sh smoke` on its own
    runner: a controller starts from the unpacked archive, a runner connects and
    is given a relay, and the controller stops.
-2. On Linux, the publication readiness gate runs
-   (`python3 scripts/run_gates.py --run @release`), then the five native
-   libraries, the SDK packages and both jars are built, and everything is
-   staged with one `SHA256SUMS.txt`.
-3. The two macOS libraries are loaded once on a Mac of their own chip.
-4. Only then is everything attached to the release. A failure anywhere attaches
+2. On Linux, each of the five platforms' native library and packages is built on
+   a machine of its own (`scripts/build-dist.sh --triples <triple> --parts ...`),
+   beside the plugin packages, the container image of each architecture and a
+   check that the crates package.
+3. The publication readiness gate runs
+   (`python3 scripts/run_gates.py --run @release`), both jars are built, and
+   everything is staged with one `SHA256SUMS.txt`.
+4. The two macOS libraries are loaded once on a Mac of their own chip.
+5. Only a tag attaches it all to the release. A failure anywhere attaches
    nothing, and a tag with a `-` in it, such as `v0.1.0-rc.1`, makes a
    pre-release.
 
@@ -43,7 +50,7 @@ one before it. Each registry needs its account and token first: crates.io, Hex,
 npm (the `@flezha` organisation), PyPI, RubyGems, Maven Central (the
 `com.flezha` namespace and a GPG key) and Packagist.
 
-1. **Tag the core.** On `main`, `git tag v<version> && git push origin v<version>`,
+1. **Tag the core** once the Release run of that commit is green. On `main`, `git tag v<version> && git push origin v<version>`,
    then wait for the workflow to attach the release. Fetch what it attached:
    `gh release download v<version> -R flezha/flezha -D dist`.
 2. **The Rust crates**, from the core at the tag. Each one needs the ones before
@@ -77,8 +84,9 @@ npm (the `@flezha` organisation), PyPI, RubyGems, Maven Central (the
    the Go SDK (its `cmd/flz-native` fetches the core library from the core's
    release) and for the PHP SDK, whose Composer plugin does the same; submit the
    PHP repository to Packagist once, the first time.
-9. **The container image:** `scripts/publish-image.sh` on an amd64 and on an
-   arm64 host.
+9. **The container image.** Take `image-amd64` and `image-arm64` from the run
+   that built the release (`gh run download <run> -n image-amd64`), then
+   `scripts/publish-image.sh --image image-<arch>.tar.gz` for each, from any host.
 
 ## Building them yourself
 

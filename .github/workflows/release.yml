@@ -1,23 +1,84 @@
 name: Release
 
-# A `v*` tag, pushed from git or created by a GitHub release in the web UI,
-# builds everything a release publishes and attaches it to that tag's release.
+# Built ahead, published in a minute. A push to `main` whose version has no tag
+# yet prepares that release: everything it publishes is built and every test tier
+# runs, days before if need be, and nothing is published. The `v*` tag on that
+# commit then attaches the files the green run built. A tag nobody prepared
+# builds them itself first.
+#
 # Every job hands its output on as a workflow artifact, and only `publish`, the
 # last, writes to the release: a failure anywhere attaches nothing.
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+  # Builds and tests any ref, publishes nothing.
+  workflow_dispatch:
+
+# A newer push to main replaces the preparation of the one before it.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+permissions:
+  contents: read
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      # Whether this run builds.
+      build: ${{ steps.plan.outputs.build }}
+      # The run whose artifacts are published: the one that prepared this
+      # commit, or this one.
+      run: ${{ steps.plan.outputs.run }}
+      # Whether this version is released already.
+      tagged: ${{ steps.plan.outputs.tagged }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build=true run=$GITHUB_RUN_ID tagged=false
+          version=$(scripts/manifest_pin.sh mix.exs version)
+          if git ls-remote --exit-code --tags origin "v$version" >/dev/null; then tagged=true; fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            prepared=$(gh run list --workflow release.yml --commit "$GITHUB_SHA" --status success \
+              --json databaseId,headBranch --jq "map(select(.headBranch != \"$GITHUB_REF_NAME\"))[0].databaseId // empty")
+            # Artifacts expire, so a run counts only while it still has them.
+            if [ -n "$prepared" ] && gh api "repos/$GITHUB_REPOSITORY/actions/runs/$prepared/artifacts?name=release-assets" \
+                 --jq '.artifacts[] | select(.expired | not) | .id' | grep -q .; then
+              build=false run=$prepared
+            fi
+          elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$tagged" = true ]; then
+            build=false
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "tagged=$tagged" >> "$GITHUB_OUTPUT"
+          echo "build=$build, artifacts from run $run" >> "$GITHUB_STEP_SUMMARY"
+
+  # Every tier under every SDK, on the commit being prepared. A tag builds only
+  # when nothing was prepared, and does not repeat the tests.
+  tests:
+    needs: plan
+    if: needs.plan.outputs.build == 'true' && github.ref_type == 'branch'
+    uses: ./.github/workflows/nightly-e2e.yml
+
   # The controller release carries the Erlang runtime of the machine that built
   # it, and its dependencies' C code, so it is built on each platform's own
   # runner and run there once before anything is published.
   controller-archive:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -81,11 +142,14 @@ jobs:
   # Both are built here and handed to the staging job, which refuses a release
   # that is missing either of them by name.
   release-windows-artefacts:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
         with:
           submodules: true
+          fetch-depth: 0
 
       - name: Install Rust
         uses: ./.github/actions/setup-rust
@@ -111,6 +175,19 @@ jobs:
           mkdir -p _build/.dist/node-addons/win32-x64-msvc
           cp _build/.target/release/flz_core_ffi.dll _build/.dist/node-addons/win32-x64-msvc/flz_core_ffi.node
 
+      # The wheels take the core at its tag, which does not exist yet.
+      - name: Give cargo this commit as the tag
+        shell: bash
+        run: |
+          mirror="$(cygpath -m "$RUNNER_TEMP")/mirror"
+          scripts/git-mirror.sh "$mirror"
+          {
+            echo "CARGO_NET_GIT_FETCH_WITH_CLI=true"
+            echo "GIT_CONFIG_COUNT=1"
+            echo "GIT_CONFIG_KEY_0=url.file:///$mirror/.insteadOf"
+            echo "GIT_CONFIG_VALUE_0=https://github.com/flezha/"
+          } >> "$GITHUB_ENV"
+
       - name: Build the abi3 and free-threaded wheels
         shell: bash
         run: |
@@ -129,39 +206,35 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
-  # The five-triple cross-build, on a version tag and nowhere else. This is the
-  # narrow reinstatement of what `2026-04-25-slim-app-footprint` removed: a
-  # release needs every supported platform, a pull request needs one.
-  release-artifacts:
-    needs: [release-windows-artefacts, controller-archive]
+  # The five-triple cross-build, for a release and nowhere else: a release needs
+  # every supported platform, a pull request needs one. One machine per triple;
+  # they share nothing. The Windows addon and wheels come from the job above.
+  native-artefacts:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { triple: x86_64-unknown-linux-gnu, parts: "native,node,wheels,gems" }
+          - { triple: aarch64-unknown-linux-gnu, parts: "native,node,wheels,gems" }
+          - { triple: x86_64-apple-darwin, parts: "native,node,wheels,gems" }
+          - { triple: aarch64-apple-darwin, parts: "native,node,wheels,gems" }
+          - { triple: x86_64-pc-windows-gnu, parts: "native,gems" }
     runs-on: ubuntu-latest
     steps:
-      # The SDKs the release packages are submodules.
+      # The whole history, because git fetches from no shallow mirror.
       - uses: actions/checkout@v5
         with:
           submodules: true
-
-      # First, before anything is built. Every entry in the publication
-      # readiness record is a decision this release makes permanent, and on a
-      # registry it is too late by definition: a name cannot be reclaimed, a
-      # clone cannot be recalled, a published SDK cannot be withdrawn. An OWED
-      # entry does not stop the release; an open BLOCKING one does.
-      - name: Publication readiness
-        run: python3 scripts/run_gates.py --run @release
-
-      - name: Set up Java
-        uses: ./.github/actions/setup-java
-        with:
-          cache: maven
+          fetch-depth: 0
 
       - name: Install Rust
-        # No cargo cache: a release build starts from the tag's own tree.
+        # No cargo cache: a release build starts from the commit's own tree.
         uses: ./.github/actions/setup-rust
         with:
           cache: "false"
 
-      # The build stages the Node addons and the abi3 wheels as well as the
-      # libraries and the jars, so it needs both toolchains.
       - name: Set up Node
         uses: ./.github/actions/setup-node
 
@@ -184,9 +257,131 @@ jobs:
           gem install --no-document rb_sys -v "$(ruby -e 'puts Gem::Specification.load("sdk/ruby/flezha.gemspec").dependencies.find { |d| d.name == "rb_sys" }.requirement')"
 
       - name: Install maturin
+        if: contains(matrix.parts, 'wheels')
         run: |
-          scripts/build-python-sdk.sh
+          python3 -m venv sdk/python/.venv
           sdk/python/.venv/bin/pip install --quiet maturin
+
+      - name: Build the triple
+        # The same script that is run locally. It installs cargo-zigbuild and a
+        # ziglang venv itself, so nothing here pins a second copy of that.
+        run: |
+          scripts/git-mirror.sh "$RUNNER_TEMP/mirror"
+          FLEZHA_GIT_MIRROR="$RUNNER_TEMP/mirror" \
+            scripts/build-dist.sh --triples ${{ matrix.triple }} --parts ${{ matrix.parts }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.triple }}
+          path: |
+            sdk/java/flezha-sdk-native/src/main/resources/native
+            _build/.dist/tools
+            _build/.dist/elixir-nifs
+            _build/.dist/node-addons
+            _build/.dist/wheels
+            _build/.dist/ruby-gems
+          include-hidden-files: true
+          if-no-files-found: error
+
+  plugin-packages:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      - name: Build the bundled plugins' packages
+        run: scripts/build-dist.sh --parts plugins
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin-packages
+          path: _build/.dist/plugins/*.fpz
+          include-hidden-files: true
+          if-no-files-found: error
+
+  # Built and saved here, each on its own architecture; `publish-image.sh
+  # --image`, run by whoever releases, is what pushes them.
+  controller-image:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      - run: scripts/publish-image.sh --save "$RUNNER_TEMP/image-${{ matrix.arch }}.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/image-${{ matrix.arch }}.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+
+  # What crates.io would refuse is found here rather than while publishing. A
+  # version already there cannot be packed again: its checksum is taken.
+  crate-packages:
+    needs: plan
+    if: needs.plan.outputs.build == 'true' && needs.plan.outputs.tagged == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      - name: Install Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache: "false"
+
+      - run: cargo package -p flz_transport -p flz_core -p flz_core_ffi -p flezha-macros -p flezha_runner
+
+  # The packages that hold every platform, and the staged set.
+  release-artifacts:
+    needs: [release-windows-artefacts, controller-archive, native-artefacts, plugin-packages]
+    runs-on: ubuntu-latest
+    steps:
+      # The SDKs the release packages are submodules.
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      # Every entry in the publication readiness record is a decision a release
+      # makes permanent, and on a registry it is too late by definition: a name
+      # cannot be reclaimed, a clone cannot be recalled, a published SDK cannot
+      # be withdrawn. An OWED entry does not stop the release; an open BLOCKING
+      # one does.
+      - name: Publication readiness
+        run: python3 scripts/run_gates.py --run @release
+
+      - name: Set up Java
+        uses: ./.github/actions/setup-java
+        with:
+          cache: maven
+
+      - name: Install Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache: "false"
+
+      - name: Set up Node
+        uses: ./.github/actions/setup-node
+
+      - name: Take each triple from its own runner
+        uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          merge-multiple: true
 
       - name: Take the Windows artefacts from their own runner
         uses: actions/download-artifact@v4
@@ -201,10 +396,14 @@ jobs:
           merge-multiple: true
           path: _build/.dist/controller
 
-      - name: Build all five triples, the wheels, the gems and both fat jars
-        # The same script that is run locally. It installs cargo-zigbuild and a
-        # ziglang venv itself, so nothing here pins a second copy of that.
-        run: scripts/build-dist.sh --host
+      - name: Take the plugin packages
+        uses: actions/download-artifact@v4
+        with:
+          name: plugin-packages
+          path: _build/.dist/plugins
+
+      - name: Build the npm packages and both fat jars
+        run: scripts/build-dist.sh --parts packages
 
       - name: Stage the assets and their SHA-256 manifest
         run: scripts/build-dist.sh --stage-release dist-release
@@ -238,16 +437,22 @@ jobs:
           python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1]).flz_core_context_new' \
             "dist-release/libflz_core_ffi-${{ matrix.dir }}.dylib"
 
+  # On a tag only. The builds are skipped when the commit was prepared, and a
+  # skipped job is no failure; a failed one stops this.
   publish:
-    needs: [release-artifacts, macos-sdk-load]
+    needs: [plan, release-artifacts, macos-sdk-load, controller-image, crate-packages]
+    if: github.ref_type == 'tag' && !cancelled() && !failure()
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: release-assets
           path: dist-release
+          run-id: ${{ needs.plan.outputs.run }}
+          github-token: ${{ github.token }}
 
       - name: Publish them to the tag's release
         env:
