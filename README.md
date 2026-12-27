@@ -1,8 +1,8 @@
 # Flezha
 
 [![CI](https://github.com/Flezha/flezha/actions/workflows/elixir.yml/badge.svg?branch=main)](https://github.com/Flezha/flezha/actions/workflows/elixir.yml)
-[![Release](https://img.shields.io/github/v/release/Flezha/flezha)](https://github.com/Flezha/flezha/releases/latest)
-[![Docker](https://img.shields.io/docker/v/flezha/flezha?label=docker&sort=semver)](https://hub.docker.com/r/flezha/flezha)
+[![Release](https://img.shields.io/badge/release-v0.2.0-blue)](https://github.com/Flezha/flezha/releases/latest)
+[![Docker](https://img.shields.io/badge/docker-v0.2.0-blue)](https://hub.docker.com/r/flezha/flezha)
 [![License](https://img.shields.io/badge/license-MPL--2.0%20%2F%20Apache--2.0-blue)](#license)
 
 *Scalable · Low latency · Self-hosted · Open source*

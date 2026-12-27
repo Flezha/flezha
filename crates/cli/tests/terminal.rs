@@ -29,20 +29,21 @@ struct Ran {
 /// writing each of `keys` after its pause.
 fn on_terminal(mut cmd: Command, keys: &[(u64, &[u8])]) -> Ran {
     let (mut master, mut slave): (RawFd, RawFd) = (0, 0);
-    let size = libc::winsize {
+    let mut size = libc::winsize {
         ws_row: 30,
         ws_col: 100,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
     // SAFETY: openpty writes the two descriptors and reads the size given.
+    // macOS declares the last two pointers mutable, Linux const; both accept these.
     let opened = unsafe {
         libc::openpty(
             &mut master,
             &mut slave,
             std::ptr::null_mut(),
-            std::ptr::null(),
-            &size,
+            std::ptr::null_mut(),
+            &mut size,
         )
     };
     assert_eq!(opened, 0, "openpty");
