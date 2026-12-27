@@ -45,7 +45,8 @@ defmodule Flezha.Service.Cli do
     "Observability.tail" => &Observe.tail/3,
     "Relay.call_channel" => &Relay.call_channel/3,
     "Relay.listen" => &Relay.listen/3,
-    "Relay.send" => &Relay.send/3
+    "Relay.send" => &Relay.send/3,
+    "Relay.stop" => &Relay.stop/3
   }
 
   @renderers %{
@@ -99,7 +100,7 @@ defmodule Flezha.Service.Cli do
     "Relay.replay" => &Relay.replay/3,
     "Relay.send" => &Relay.delivered/3,
     "Relay.start" => &Relay.start/3,
-    "Relay.stop" => &Relay.stop/3,
+    "Relay.stop" => &Relay.stopped/3,
     "PluginManager.bind" => &Plugin.bind/3,
     "PluginManager.disable" => &Plugin.disable/3,
     "PluginManager.enable" => &Plugin.enable/3,

@@ -154,7 +154,9 @@ defmodule Flezha.Service.Relay.Info do
     end
   end
 
-  defp filter_value(:text, value) when is_binary(value), do: {:ok, String.downcase(value)}
+  # Every word must appear, so a search narrows as it is typed.
+  defp filter_value(:text, value) when is_binary(value),
+    do: {:ok, value |> String.downcase() |> String.split()}
 
   defp filter_value(:run, value) do
     case ClassRegistry.parse_run(value) do
@@ -187,11 +189,9 @@ defmodule Flezha.Service.Relay.Info do
   defp matches?(row, {:runner, runner}), do: any_member?(row, &(&1.runner == runner))
   defp matches?(row, {:node, node}), do: any_member?(row, &(to_string(&1.node) == node))
 
-  defp matches?(row, {:text, text}) do
-    Enum.any?(
-      [row.id, row.factory],
-      &(is_binary(&1) and String.contains?(String.downcase(&1), text))
-    )
+  defp matches?(row, {:text, words}) do
+    names = for name <- [row.id, row.factory], is_binary(name), do: String.downcase(name)
+    Enum.all?(words, fn word -> Enum.any?(names, &String.contains?(&1, word)) end)
   end
 
   defp any_member?(row, fun), do: Enum.any?(row[:members] || [row], fun)

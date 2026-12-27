@@ -187,10 +187,16 @@ fn columns(rows: &[(String, &str)]) -> String {
 /// `text` in lines of at most `WIDTH` columns, starting at column `at` and
 /// indented to it after the first.
 fn wrap(text: &str, at: usize) -> String {
+    wrap_lines(text, WIDTH - at).join(&format!("\n{:at$}", ""))
+}
+
+/// `text` broken between words into lines of at most `room` columns; a word
+/// longer than that keeps a line of its own.
+pub(crate) fn wrap_lines(text: &str, room: usize) -> Vec<String> {
     let mut lines: Vec<String> = vec![String::new()];
     for word in text.split_whitespace() {
         let line = lines.last_mut().expect("one line at least");
-        if !line.is_empty() && at + line.len() + 1 + word.len() > WIDTH {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > room {
             lines.push(word.to_string());
         } else {
             if !line.is_empty() {
@@ -199,7 +205,7 @@ fn wrap(text: &str, at: usize) -> String {
             line.push_str(word);
         }
     }
-    lines.join(&format!("\n{:at$}", ""))
+    lines
 }
 
 #[cfg(test)]

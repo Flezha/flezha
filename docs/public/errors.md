@@ -551,6 +551,7 @@ SDK raises or returns its one error type carrying them.
 | `relay.start_failed` | internal | 1 | relay '{relay}' did not start; the controller's log names the cause |  |
 | `relay.state_claimed` | conflict | 6 | the durable state of '{relay}' belongs to namespace '{owner}' |  |
 | `relay.stop_failed` | internal | 1 | relay '{relay}' did not stop: its {step} step failed; the controller's log names the cause |  |
+| `relay.stop_pending` | unavailable | 7 | relay '{relay}' is still stopping after {timeout_ms} ms; the stop goes on without anyone waiting for it |  |
 | `relay.stop_timeout` | unavailable | 7 | relay '{relay}' did not finish stopping in time; the steps {skipped} were skipped |  |
 | `relay.unknown_fields` | invalid | 2 | a relay start does not read {fields} |  |
 | `relay.unknown_opts` | invalid | 2 | the relay options {opts} are not ones Flezha reads |  |

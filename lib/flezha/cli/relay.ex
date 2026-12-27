@@ -6,52 +6,115 @@ defmodule Flezha.Service.Cli.Relay do
   before it delivers.
   """
 
+  alias Flezha.Config.Durations
   alias Flezha.Service.Admin
   alias Flezha.Service.Cli
   alias Flezha.Service.Cli.Context
   alias Flezha.Service.RelayApi
 
   @doc "`flz relay start`: the id it runs under, or a group's members."
-  def start(%{members: members, already_running: already} = group, _args, _opts) do
+  def start(%{members: members, already_running: already} = group, [namespace | _], opts) do
     case {members, already} do
       {members, []} ->
-        IO.puts("Relay #{group.id} started with #{length(members)} partitions:")
-        Enum.each(members, &IO.puts("  #{&1}"))
+        Context.heading("Relay #{group.id} started with #{length(members)} partitions:", opts)
+        Enum.each(members, &Context.item("  #{&1}", :ok, opts))
 
       {[], already} ->
-        IO.puts(
+        Context.item(
           "Relay #{group.id} is already running with #{length(already)} partitions; " <>
-            "the existing members were left untouched."
+            "the existing members were left untouched.",
+          :kept,
+          opts
         )
 
       {members, already} ->
-        IO.puts(
+        Context.heading(
           "Relay #{group.id} converged: started #{length(members)} missing member(s), " <>
-            "#{length(already)} already running:"
+            "#{length(already)} already running:",
+          opts
         )
 
-        Enum.each(members, &IO.puts("  started #{&1}"))
-        Enum.each(already, &IO.puts("  already running #{&1}"))
+        Enum.each(members, &Context.item("  started #{&1}", :ok, opts))
+        Enum.each(already, &Context.item("  already running #{&1}", :kept, opts))
+    end
+
+    up = Context.paint("● #{length(members) + length(already)} up", :ok, opts)
+    Context.panel("Running", ["#{group.id}   #{up}"], :ok, opts)
+    Context.hint("Watch it: flz relay listen #{group.id} -n #{namespace}", opts)
+  end
+
+  def start(%{id: id, outcome: :started}, [namespace | _], opts) do
+    Context.item("Started #{id}", :ok, opts)
+    Context.hint("Talk to it: flz relay send #{id} -n #{namespace} --text <payload>", opts)
+  end
+
+  def start(%{id: id, outcome: :already_running}, _args, opts),
+    do: Context.item("#{id} is already running, left untouched", :kept, opts)
+
+  @doc """
+  `flz relay stop`: the stop's answer, then, for a steps relay's cooperative
+  stop, the wait until the relay is no longer live. The stop is the relay's own
+  by then, so a caller that leaves during the wait leaves it running.
+  """
+  def stop(args_json, context, opts) do
+    answer = Admin.run("Relay.stop", args_json, context, :given)
+    Cli.render(answer, "Relay.stop", args_json, opts)
+
+    with {:ok, %{stopped: :cooperative, id: id}} <- answer,
+         false <- Keyword.get(opts, :no_wait) in [true, "true"] do
+      [namespace | _] = Jason.decode!(args_json)
+      timeout = Keyword.get_lazy(opts, :timeout_ms, fn -> Durations.get(:cli_stop_wait_ms) end)
+      deadline = System.monotonic_time(:millisecond) + timeout
+      await_stopped({namespace, id, context}, deadline, timeout, opts)
+    end
+
+    :ok
+  end
+
+  defp await_stopped({namespace, id, context} = relay, deadline, timeout, opts) do
+    cond do
+      ended?(namespace, id, context) ->
+        # Plain, `flz` itself says the relay stopped once this call returns.
+        if Context.rich?(opts), do: Context.item("Relay #{id} has stopped.", :ok, opts)
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        Context.render!(
+          Flezha.Error.new("relay.stop_pending", relay: id, timeout_ms: timeout),
+          opts
+        )
+
+      true ->
+        Process.sleep(Durations.get(:cli_stop_poll_ms))
+        await_stopped(relay, deadline, timeout, opts)
     end
   end
 
-  def start(%{id: id, outcome: :started}, _args, _opts), do: IO.puts("Started #{id}")
+  # The relay's own registry row, read through the door: none left means it
+  # has ended. A read that failed says nothing either way.
+  defp ended?(namespace, id, context) do
+    page = Jason.encode!([namespace, %{limit: 1, filter: %{ids: [id]}}])
+    match?({:ok, %{rows: []}}, Admin.run("Relay.list", page, context, :given))
+  end
 
-  def start(%{id: id, outcome: :already_running}, _args, _opts),
-    do: IO.puts("#{id} is already running, left untouched")
+  @doc "The text form of `Relay.stop`'s answer."
+  def stopped(%{stopped: :group} = stopped, _args, opts),
+    do:
+      Context.item(
+        "Relay group #{stopped.id} stopped (#{stopped.partitions} partitions)",
+        :ok,
+        opts
+      )
 
-  @doc "`flz relay stop`."
-  def stop(%{stopped: :group} = stopped, _args, _opts),
-    do: IO.puts("Relay group #{stopped.id} stopped (#{stopped.partitions} partitions)")
-
-  def stop(%{stopped: :cooperative, id: id}, _args, _opts) do
-    IO.puts(
+  def stopped(%{stopped: :cooperative, id: id}, _args, opts) do
+    Context.item(
       "Cooperative stop requested for steps relay '#{id}'. " <>
-        "It will finish in-flight work, then complete (cancelled) and be removed."
+        "It will finish in-flight work, then complete (cancelled) and be removed.",
+      :warn,
+      opts
     )
   end
 
-  def stop(_stopped, _args, _opts), do: IO.puts("Relay has been stopped")
+  def stopped(_stopped, _args, opts), do: Context.item("Relay has been stopped", :ok, opts)
 
   @doc """
   `flz relay send`: the delivery verdict. With `await_ms` in the options the

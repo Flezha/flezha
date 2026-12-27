@@ -15,6 +15,225 @@ defmodule Flezha.Service.Cli.Context do
   def label_or(nil, default), do: default
   def label_or(value, _default), do: to_string(value)
 
+  # The rich style is asked for by `flz`, the only side that sees whether its
+  # stdout is a terminal. Every helper below answers today's plain text when it
+  # was not, so a renderer keeps one body for both styles.
+  @tones %{
+    ok: :green,
+    kept: :faint,
+    warn: :yellow,
+    err: :red,
+    accent: :cyan,
+    muted: :faint,
+    bold: :bright
+  }
+  @marks %{ok: "✔", kept: "✔", warn: "●", err: "✘"}
+
+  @doc "Whether the caller asked for the rich style."
+  @spec rich?(keyword()) :: boolean()
+  def rich?(opts), do: Keyword.get(opts, :style) == "rich"
+
+  @doc "`text` in `tone` under the rich style, as it is otherwise."
+  @spec paint(String.t(), atom(), keyword()) :: String.t()
+  def paint(text, :plain, _opts), do: text
+
+  def paint(text, tone, opts) do
+    if rich?(opts),
+      # Emitted whatever the controller's own stdout is: `flz` decided.
+      do: IO.iodata_to_binary(IO.ANSI.format([Map.fetch!(@tones, tone), text], true)),
+      else: text
+  end
+
+  @doc "A heading line, bold under the rich style."
+  def heading(line, opts), do: IO.puts(paint(line, :bold, opts))
+
+  @doc "One finished item: `line` as written, with a mark in `tone` after its indent under the rich style."
+  def item(line, tone, opts) do
+    if rich?(opts) do
+      rest = String.trim_leading(line, " ")
+      # A marked line sits at least two columns in, under the command.
+      indent = String.duplicate(" ", max(String.length(line) - String.length(rest), 2))
+      IO.puts(indent <> paint(Map.fetch!(@marks, tone), tone, opts) <> " " <> rest)
+    else
+      IO.puts(line)
+    end
+  end
+
+  @doc "A line that says what to do next: as written, or an arrow hint under the rich style."
+  def next_step(text, opts) do
+    if rich?(opts), do: hint(text, opts), else: IO.puts(text)
+  end
+
+  @doc "Several outcomes: one summing line, or under the rich style one marked line per `{tone, text}`."
+  def items(line, outcomes, opts) do
+    if rich?(opts),
+      do: Enum.each(outcomes, fn {tone, text} -> item("  " <> text, tone, opts) end),
+      else: IO.puts(line)
+  end
+
+  @doc "The next command to try, under the rich style only."
+  def hint(text, opts) do
+    if rich?(opts), do: IO.puts("  " <> paint("→", :accent, opts) <> " " <> text)
+    :ok
+  end
+
+  @doc "A panel summing up an acting verb, under the rich style only."
+  def panel(title, lines, tone, opts) do
+    if rich?(opts) do
+      inner = Enum.max([String.length(title) + 3 | Enum.map(lines, &(visible(&1) + 2))])
+      rule = String.duplicate("─", inner - String.length(title) - 3)
+
+      IO.puts("")
+
+      IO.puts(
+        "  #{paint("╭─ ", tone, opts)}#{paint(title, :bold, opts)}#{paint(" #{rule}╮", tone, opts)}"
+      )
+
+      for line <- lines do
+        pad = String.duplicate(" ", inner - 2 - visible(line))
+        IO.puts("  #{paint("│", tone, opts)} #{line}#{pad} #{paint("│", tone, opts)}")
+      end
+
+      IO.puts("  " <> paint("╰#{String.duplicate("─", inner)}╯", tone, opts))
+    end
+
+    :ok
+  end
+
+  @doc "A relay health word's tone."
+  def health_tone(word) do
+    case to_string(word) do
+      "healthy" -> :ok
+      "degraded" -> :warn
+      "failed" -> :err
+      _other -> :muted
+    end
+  end
+
+  defp visible(text), do: text |> String.replace(~r/\e\[[0-9;]*m/, "") |> String.length()
+
+  @doc """
+  A listing: one line saying there is nothing, or its rows. Plain, the rows are
+  padded columns under the header (or the listing's own `plain` line per row);
+  under the rich style they are a bordered table sized to its content. A column
+  is `{title, width, render}`, or `{title, width, render, tone}` to paint its
+  cells by value; its width is a number of columns, `:fit` for the widest cell,
+  or `{:right, n}` for figures aligned right. A listing without `empty` draws
+  its titles alone when it has no rows. A cluster read closes with the
+  controllers that did not answer.
+  """
+  def table(%{rows: _} = answer, spec, opts), do: rows(answer, &table(&1, spec, opts))
+  def table([], %{empty: empty}, _opts), do: IO.puts(empty)
+
+  def table(rows, spec, opts) do
+    cond do
+      rich?(opts) -> boxed(rows, spec, opts)
+      line = spec[:plain] -> Enum.each(rows, &IO.puts(line.(&1)))
+      true -> padded(rows, spec)
+    end
+  end
+
+  # No line ends in whitespace: a last column declares 0, and an empty last
+  # cell leaves its padding behind.
+  defp padded(rows, %{columns: columns} = spec) do
+    if header = spec[:header] do
+      IO.puts(header)
+      IO.puts("")
+    end
+
+    lines = [
+      Enum.map(columns, &elem(&1, 0))
+      | for(row <- rows, do: Enum.map(columns, &elem(&1, 2).(row)))
+    ]
+
+    sizes = Enum.zip_with(columns, widths(lines), &size(elem(&1, 1), &2))
+
+    for line <- lines do
+      ["  " | Enum.zip_with(line, sizes, &align/2)]
+      |> IO.iodata_to_binary()
+      |> String.trim_trailing()
+      |> IO.puts()
+    end
+  end
+
+  defp boxed(rows, %{columns: columns} = spec, opts) do
+    titles = Enum.map(columns, &elem(&1, 0))
+    cells = for row <- rows, do: Enum.map(columns, &cell(&1, row))
+
+    widths =
+      [titles | Enum.map(cells, &Enum.map(&1, fn {text, _} -> text end))]
+      |> widths()
+      |> fit(Keyword.get(opts, :width))
+
+    sizes = Enum.zip_with(columns, widths, &{elem(size(elem(&1, 1), &2), 0), &2})
+    bar = paint("│", :muted, opts)
+    line = fn painted -> "  " <> bar <> Enum.map_join(painted, bar, &" #{&1} ") <> bar end
+
+    rule = fn left, mid, right ->
+      rules = Enum.map_join(widths, mid, &String.duplicate("─", &1 + 2))
+      paint("  " <> left <> rules <> right, :muted, opts)
+    end
+
+    if header = spec[:header],
+      do: IO.puts("  " <> paint(String.trim_trailing(header, ":"), :bold, opts))
+
+    IO.puts(rule.("╭", "┬", "╮"))
+    IO.puts(line.(Enum.zip_with(titles, sizes, &paint(cut(&1, &2), :bold, opts))))
+    IO.puts(rule.("├", "┼", "┤"))
+
+    for row <- cells,
+        do:
+          IO.puts(
+            line.(
+              Enum.zip_with(row, sizes, fn {text, tone}, size ->
+                paint(cut(text, size), tone, opts)
+              end)
+            )
+          )
+
+    IO.puts(rule.("╰", "┴", "╯"))
+  end
+
+  defp cell({_title, _width, render, tone}, row) do
+    text = render.(row)
+    tone = tone.(text)
+    {if(tone == :muted, do: "○ ", else: "● ") <> text, tone}
+  end
+
+  defp cell({_title, _width, render}, row), do: {render.(row), :plain}
+
+  defp size(:fit, widest), do: {:left, widest}
+  defp size({:right, n}, _widest), do: {:right, n}
+  defp size(n, _widest), do: {:left, n}
+
+  defp align(text, {:left, n}), do: String.pad_trailing(text, n)
+  defp align(text, {:right, n}), do: String.pad_leading(text, n)
+
+  # Only a boxed table cuts a cell, to the width `fit` left its column.
+  defp cut(text, {_side, n} = size) do
+    if String.length(text) > n,
+      do: align(String.slice(text, 0, n - 1) <> "…", size),
+      else: align(text, size)
+  end
+
+  # A table wider than the caller's terminal gives up columns from its widest
+  # column until it fits, down to eight; a cut cell ends in an ellipsis.
+  defp fit(widths, terminal) when is_integer(terminal) do
+    border = 3 + 3 * length(widths)
+
+    if Enum.sum(widths) + border > terminal and Enum.max(widths) > 8 do
+      widest = Enum.find_index(widths, &(&1 == Enum.max(widths)))
+      widths |> List.update_at(widest, &(&1 - 1)) |> fit(terminal)
+    else
+      widths
+    end
+  end
+
+  defp fit(widths, _unknown), do: widths
+
+  defp widths(lines),
+    do: Enum.zip_with(lines, fn column -> column |> Enum.map(&String.length/1) |> Enum.max() end)
+
   @doc "The closing line of a cluster read some controllers did not answer; nothing when all did."
   @spec unreachable([node()]) :: :ok
   def unreachable([]), do: :ok
@@ -101,8 +320,14 @@ defmodule Flezha.Service.Cli.Context do
   @doc "`render!/2`'s printing alone: `error` on the caller's stderr, answering its exit code."
   @spec report(Flezha.Error.t(), keyword()) :: pos_integer()
   def report(%Flezha.Error{} = error, opts) do
-    puts(caller_stderr(), Flezha.Error.render(error, format(opts)))
+    puts(caller_stderr(), Flezha.Error.render(error, error_format(opts)))
     Flezha.Error.exit_code(error)
+  end
+
+  # A terminal's `flz` draws a failure as a panel from its JSON form, so it
+  # asks for that form whatever the answer's.
+  defp error_format(opts) do
+    if Keyword.get(opts, :errors) == "panel", do: "json", else: format(opts)
   end
 
   @doc """

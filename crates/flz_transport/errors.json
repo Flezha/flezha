@@ -1384,6 +1384,11 @@
         {"tag": "stop_failed", "args": ["relay", "step", "reason"]}
       ]
     },
+    "relay.stop_pending": {
+      "class": "unavailable",
+      "message": "relay '{relay}' is still stopping after {timeout_ms} ms; the stop goes on without anyone waiting for it",
+      "details": ["relay", "timeout_ms"]
+    },
     "relay.stop_timeout": {
       "class": "unavailable",
       "message": "relay '{relay}' did not finish stopping in time; the steps {skipped} were skipped",

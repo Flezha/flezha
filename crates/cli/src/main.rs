@@ -11,6 +11,7 @@ mod logs;
 mod mcp;
 mod namespace;
 mod observe;
+mod picker;
 mod plugin;
 mod relay;
 mod reset;
@@ -20,6 +21,7 @@ mod runner;
 mod schedule;
 mod settings;
 mod state;
+mod term;
 mod token;
 
 use std::env;

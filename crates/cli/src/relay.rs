@@ -7,9 +7,13 @@ use crate::args::{
     self, OptSpec, Positional, Reading, AFTER, DURATION_MS, INIT_VALUES, NAMESPACE, SEARCH,
 };
 use crate::dispatch::{self, Arg, Command, Missing, Verb};
+use crate::picker::Source;
 use crate::{help, rpc};
 
 const RELAY_ID: &[Positional] = &[Positional::required("<relay_id>")];
+/// `RELAY_ID`, chosen in a picker when it is left out on a terminal.
+const PICKED_RELAY_ID: &[Positional] =
+    &[Positional::required("<relay_id>").picked_from(Source::Relays)];
 /// The verbs that name one relay, or one of its Cells, within the namespace.
 const SCOPED: &[Arg] = &[Arg::Namespace, Arg::Positionals];
 
@@ -39,6 +43,10 @@ const PARTITIONS: OptSpec = OptSpec::number("--partitions", "--partitions", "<N>
     .doc("Start this many partition members as one group.");
 const TIMEOUT: OptSpec = OptSpec::number("--timeout", "-t", "<ms>")
     .doc("How long the group may take to quiesce, in ms.");
+const STOP_TIMEOUT: OptSpec =
+    TIMEOUT.doc("How long to wait for a steps relay to end, in ms (default 60000).");
+const NO_WAIT: OptSpec = OptSpec::switch("--no-wait", "--no-wait")
+    .doc("Return once the stop is accepted, without waiting for a steps relay to end.");
 const PAYLOAD: OptSpec = TEXT.required();
 /// `send`'s payload spelling on `start`, where a first message is optional.
 pub(crate) const TEXT: OptSpec =
@@ -127,9 +135,13 @@ pub(crate) const TABLE: Command = Command {
             ])
             .calls(&["Steps.rescale"]),
         Verb::new("stop", handle_stop)
-            .taking(RELAY_ID)
-            .reading(&[NAMESPACE])
+            .taking(PICKED_RELAY_ID)
+            .reading(&[NAMESPACE, STOP_TIMEOUT, NO_WAIT])
             .sending(SCOPED)
+            .carrying(&[
+                ("timeout_ms", Arg::Opt(&STOP_TIMEOUT)),
+                ("no_wait", Arg::Opt(&NO_WAIT)),
+            ])
             .calls(&["Relay.stop"]),
         Verb::door("state")
             .taking(RELAY_ID)
@@ -155,7 +167,7 @@ pub(crate) const TABLE: Command = Command {
             .reading(&[NAMESPACE])
             .calls(&["Relay.info", "Relay.api"]),
         Verb::door("diagnose")
-            .taking(RELAY_ID)
+            .taking(PICKED_RELAY_ID)
             .reading(&[NAMESPACE])
             .sending(SCOPED)
             .calls(&["Relay.diagnose"]),

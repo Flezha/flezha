@@ -17,7 +17,7 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::process::{exit, Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
@@ -27,6 +27,7 @@ use flz_transport::utility::socket_dir;
 use serde_json::{json, Map, Value};
 
 use crate::args::{OptSpec, Reading, AFTER, DEFAULT_WINDOW_MS, DURATION_MS, LIMIT};
+use crate::term;
 
 /// One option a request carries: its key and its value.
 pub(crate) type Opt<'a> = (&'a str, Value);
@@ -55,19 +56,29 @@ pub(crate) fn fail(error: FlezhaError) -> ! {
     } else {
         "text"
     };
-    eprintln!("{}", error.render(format));
+    if format == "text" && term::rich_err() {
+        eprintln!("{}", term::panel(&error));
+    } else {
+        eprintln!("{}", error.render(format));
+    }
     exit(error.exit_code());
+}
+
+fn json_asked() -> bool {
+    JSON.get().copied().unwrap_or(false)
 }
 
 /// Run the published operation `name` on the controller with `args`, the
 /// caller's token and format joining `opts`. Returns only when it succeeded,
 /// so the caller's next line is its success path.
 pub(crate) fn door(name: &str, args: &[Value], opts: &[Opt], read: &Reading) {
-    settle(send(
-        &door_request(name, args, opts, read),
-        Out::Inherit,
-        None,
-    ));
+    let request = door_request(name, args, opts, read);
+    settle(
+        match connect_retrying().and_then(|stream| start(stream, &request, ACCEPT_WINDOW)) {
+            Ok(stream) => answer(stream, Out::Inherit, None),
+            Err(ended) => ended,
+        },
+    );
 }
 
 /// The request `door` sends, for the calls that read its answer themselves.
@@ -77,6 +88,14 @@ pub(crate) fn door_request(name: &str, args: &[Value], opts: &[Opt], read: &Read
         .collect();
     if read.output_format() == "json" {
         opts.insert("output".into(), Value::from("json"));
+    } else {
+        if term::rich_out() {
+            opts.insert("style".into(), Value::from("rich"));
+            opts.insert("width".into(), Value::from(term::size().0));
+        }
+        if term::rich_err() {
+            opts.insert("errors".into(), Value::from("panel"));
+        }
     }
     cli_request(name, args, opts, read.token())
 }
@@ -137,6 +156,30 @@ pub(crate) fn send(request: &Value, out: Out, stop: Option<Stop>) -> Ended {
     }
 }
 
+/// A connection to the controller. On a terminal a refused one is tried twice
+/// more, after growing pauses, before it counts as unreachable; off one the
+/// first refusal is final, so a script's own retries stay in charge. Nothing
+/// has been sent yet, so trying again repeats nothing.
+fn connect_retrying() -> Result<UnixStream, Ended> {
+    let mut spinner = None;
+    for pause in [500, 1500] {
+        match connect() {
+            Err(_) if term::rich_out() => {
+                spinner = spinner.or_else(|| term::Spinner::start("Connecting to the controller"));
+                thread::sleep(Duration::from_millis(pause));
+            }
+            connected => return connected,
+        }
+    }
+    drop(spinner);
+    connect()
+}
+
+fn connect() -> Result<UnixStream, Ended> {
+    let path = socket_dir::control_socket_path().map_err(|_| Ended::Unreachable)?;
+    UnixStream::connect(path).map_err(|_| Ended::Unreachable)
+}
+
 /// Copy an accepted request's answer, closing the connection once `stop` says
 /// so, which ends the read and, on the controller, the call.
 fn answer(mut stream: UnixStream, out: Out, stop: Option<Stop>) -> Ended {
@@ -152,7 +195,11 @@ fn answer(mut stream: UnixStream, out: Out, stop: Option<Stop>) -> Ended {
                 }
             });
         }
-        let ended = copy(&mut stream, &mut Sink::new(out));
+        let mut sink = Sink::new(out);
+        if matches!(sink.out, Out::Inherit) {
+            sink.spinner = term::Spinner::start(&label());
+        }
+        let ended = copy(&mut stream, &mut sink);
         done.store(true, Ordering::SeqCst);
         ended
     })
@@ -160,8 +207,11 @@ fn answer(mut stream: UnixStream, out: Out, stop: Option<Stop>) -> Ended {
 
 /// Connect, send `request`, and wait up to `accept` for `cli_accepted`.
 fn open(request: &Value, accept: Duration) -> Result<UnixStream, Ended> {
-    let path = socket_dir::control_socket_path().map_err(|_| Ended::Unreachable)?;
-    let mut stream = UnixStream::connect(path).map_err(|_| Ended::Unreachable)?;
+    start(connect()?, request, accept)
+}
+
+/// Send `request` on `stream`, and wait up to `accept` for `cli_accepted`.
+fn start(mut stream: UnixStream, request: &Value, accept: Duration) -> Result<UnixStream, Ended> {
     let frame = payloader::build_without_metadata("cli_request", request.to_string().as_bytes());
     stream.write_all(&frame).map_err(|_| Ended::Unreachable)?;
 
@@ -225,6 +275,11 @@ fn stopped_before(stop: Stop, mut done: impl FnMut() -> bool) -> bool {
 struct Sink<'a> {
     out: Out<'a>,
     pending: Vec<u8>,
+    /// Shown until the first byte arrives, then erased.
+    spinner: Option<term::Spinner>,
+    /// The part of a stderr line not yet judged, when failures are drawn as
+    /// panels.
+    pending_err: Vec<u8>,
 }
 
 impl<'a> Sink<'a> {
@@ -232,10 +287,13 @@ impl<'a> Sink<'a> {
         Sink {
             out,
             pending: Vec::new(),
+            spinner: None,
+            pending_err: Vec::new(),
         }
     }
 
     fn stdout(&mut self, bytes: &[u8]) {
+        self.spinner = None;
         match &mut self.out {
             Out::Inherit => {
                 let mut stdout = io::stdout().lock();
@@ -254,13 +312,41 @@ impl<'a> Sink<'a> {
     }
 
     fn stderr(&mut self, bytes: &[u8]) {
-        if !matches!(self.out, Out::Capture(_)) {
+        self.spinner = None;
+        if matches!(self.out, Out::Capture(_)) {
+            return;
+        }
+        if json_asked() || !term::rich_err() {
             let _ = io::stderr().write_all(bytes);
+            return;
+        }
+        // A failure the controller rendered as its JSON form for a terminal is
+        // drawn as a panel; every other line passes as it came.
+        self.pending_err.extend_from_slice(bytes);
+        while let Some(end) = self.pending_err.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.pending_err.drain(..=end).collect();
+            Self::err_line(&line[..end]);
+        }
+    }
+
+    fn err_line(line: &[u8]) {
+        let text = String::from_utf8_lossy(line);
+        match FlezhaError::from_document(&text) {
+            Some(error) => eprintln!("{}", term::panel(&error)),
+            None => {
+                let _ = io::stderr().write_all(line);
+                eprintln!();
+            }
         }
     }
 
     /// The last line, when the answer did not end with a newline.
     fn finish(&mut self) {
+        self.spinner = None;
+        if !self.pending_err.is_empty() {
+            let line = std::mem::take(&mut self.pending_err);
+            Self::err_line(&line);
+        }
         if !self.pending.is_empty() {
             let line = std::mem::take(&mut self.pending);
             self.line(&line);
@@ -335,16 +421,25 @@ pub(crate) fn unreachable() -> ! {
 /// class's code, which `flz` passes through.
 pub(crate) fn eval(module: &str, fun: &str, positional: &[String], read: &Reading) {
     let mut parts = positional.to_vec();
-    parts.push(match read.output_format() {
-        "json" => format!("[output: {}]", text("json")),
-        _ => "[]".to_string(),
-    });
+    let mut opts = Vec::new();
+    if read.output_format() == "json" {
+        opts.push(format!("output: {}", text("json")));
+    } else {
+        if term::rich_out() {
+            opts.push(format!("style: {}", text("rich")));
+        }
+        if term::rich_err() {
+            opts.push(format!("errors: {}", text("panel")));
+        }
+    }
+    parts.push(format!("[{}]", opts.join(", ")));
     let expression = format!("{}.{}({})", module, fun, parts.join(", "));
     verdict(child(&expression, "", Out::Inherit, None));
 }
 
 /// Run `flzvm eval <expression>` with `stdin` as its whole input; its stdout
-/// goes to `out`, its stderr through.
+/// goes to `out`. Its stderr goes through, drawn as `answer`'s is, except
+/// beside a captured stdout, where a probe that prints nothing drops it.
 pub(crate) fn child(
     expression: &str,
     stdin: &str,
@@ -355,12 +450,28 @@ pub(crate) fn child(
         Out::Inherit => Stdio::inherit(),
         _ => Stdio::piped(),
     };
-    let mut child = spawn(expression, stdin, stdout)?;
+    let stderr = match out {
+        Out::Capture(_) => Stdio::null(),
+        _ if term::rich_err() && !json_asked() => Stdio::piped(),
+        _ => Stdio::inherit(),
+    };
+    let mut child = spawn(expression, stdin, stdout, stderr)?;
 
     // The child is waited for beside the read, so a stop is heard while its
     // stdout is still open; killing it closes that stdout and ends the read.
     let piped = child.stdout.take();
+    let errors = child.stderr.take();
     thread::scope(|scope| {
+        if let Some(mut errors) = errors {
+            scope.spawn(move || {
+                let mut sink = Sink::new(Out::Inherit);
+                let mut chunk = [0; 8192];
+                while let Ok(read @ 1..) = errors.read(&mut chunk) {
+                    sink.stderr(&chunk[..read]);
+                }
+                sink.finish();
+            });
+        }
         let waiter = scope.spawn(|| wait(&mut child, stop));
         if let Some(mut piped) = piped {
             let mut sink = Sink::new(out);
@@ -376,12 +487,13 @@ pub(crate) fn child(
 
 /// Start `flzvm eval <expression>` and write its stdin. The child gets no
 /// other, so nothing it reads can be a line meant for `flz` itself.
-fn spawn(expression: &str, stdin: &str, stdout: Stdio) -> io::Result<Child> {
+fn spawn(expression: &str, stdin: &str, stdout: Stdio, stderr: Stdio) -> io::Result<Child> {
     let mut cmd = flzvm();
     cmd.arg("eval")
         .arg(expression)
         .stdin(Stdio::piped())
-        .stdout(stdout);
+        .stdout(stdout)
+        .stderr(stderr);
     // A `flz` killed outright (SIGKILL, the OOM killer) takes the child with
     // it. The signal fires when the spawning thread exits, and every caller
     // waits for its child on that thread.
@@ -487,9 +599,26 @@ pub(crate) fn scoped_read(read: &Reading, noun: &str, page: Option<Value>) {
 /// A line that says what `flz` is about to do, printed in text mode only: under
 /// `--json`, stdout carries the answer and nothing else.
 pub(crate) fn progress_line(read: &Reading, line: &str) {
-    if read.output_format() == "text" {
+    if read.output_format() != "text" {
+        return;
+    }
+    // On a terminal the spinner says it while the request is in flight.
+    if term::rich_out() {
+        *LABEL.lock().unwrap_or_else(|e| e.into_inner()) = Some(line.to_string());
+    } else {
         println!("{}", line);
     }
+}
+
+static LABEL: Mutex<Option<String>> = Mutex::new(None);
+
+/// What the spinner says: the latest progress line, taken once.
+fn label() -> String {
+    LABEL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_else(|| "Working".to_string())
 }
 
 /// The window a bounded stream runs for, in milliseconds: `--duration-ms`, or
@@ -588,86 +717,4 @@ pub(crate) fn controller_is_up(probe_timeout_ms: u64) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The token and the output format ride the options, beside whatever the
-    /// verb carries, and the arguments travel as written.
-    #[test]
-    fn a_request_carries_its_options_beside_its_arguments() {
-        let fields = json!({ "name": "d\ne", "init_values": { "a": "x\"y" } });
-        let opts = Map::from_iter([("duration_ms".to_string(), Value::from(500))]);
-        let built = request(
-            "cli",
-            json!({ "name": "Schedule.add", "args": [fields] }),
-            opts,
-            Some("t"),
-        );
-        assert_eq!(
-            built,
-            json!({
-                "protocol": 1,
-                "entry": "cli",
-                "name": "Schedule.add",
-                "args": [{ "name": "d\ne", "init_values": { "a": "x\"y" } }],
-                "opts": { "duration_ms": 500, "token": "t" }
-            })
-        );
-    }
-
-    /// A line `flz mcp` answers is sent as written, with the token beside it.
-    #[test]
-    fn an_mcp_request_carries_its_line() {
-        assert_eq!(
-            mcp_request("{\"id\":1}", None),
-            json!({ "protocol": 1, "entry": "mcp", "line": "{\"id\":1}", "opts": {} })
-        );
-    }
-
-    /// A value is data in the VM, never code: `#{` stays text, and a
-    /// backslash before it stays a backslash.
-    #[test]
-    fn a_value_never_interpolates() {
-        assert_eq!(text("a#{1+1}b"), r#""a\#{1+1}b""#);
-        assert_eq!(text(r"\#{x}"), r#""\\\#{x}""#);
-        assert_eq!(text("# {x} #"), r##""# {x} #""##);
-    }
-
-    /// Elixir refuses these raw in a string literal, so they are escaped.
-    #[test]
-    fn a_separator_or_bidi_control_is_escaped() {
-        assert_eq!(
-            text("a\u{2028}b\u{85}c\u{202E}d\u{2069}"),
-            r#""a\u2028b\u0085c\u202Ed\u2069""#
-        );
-    }
-
-    /// A filter is handed whole lines, however the frames split them.
-    #[test]
-    fn a_filter_sees_whole_lines_across_frames() {
-        let mut seen = Vec::new();
-        let mut keep = |line: &str| {
-            seen.push(line.to_string());
-            false
-        };
-        let mut sink = Sink::new(Out::Filter(&mut keep));
-        sink.stdout(b"one\ntw");
-        sink.stdout(b"o\nthree");
-        sink.finish();
-        drop(sink);
-        assert_eq!(seen, ["one", "two", "three"]);
-    }
-
-    /// `flz reset help` quotes the default as a literal; nothing else can keep
-    /// the screen and the constant from drifting apart.
-    #[test]
-    fn the_reset_screen_quotes_the_default_probe_timeout() {
-        let quoted = format!("(default {})", DEFAULT_PROBE_TIMEOUT_MS);
-        let reset = crate::FLZ.verbs.iter().find(|verb| verb.name == "reset");
-        assert!(
-            crate::help::verb_screen(&crate::FLZ, reset.expect("flz reset")).contains(&quoted),
-            "flz reset help must say {}",
-            quoted
-        );
-    }
-}
+mod tests;

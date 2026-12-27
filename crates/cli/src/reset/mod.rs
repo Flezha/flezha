@@ -14,11 +14,11 @@ use flz_transport::errors::FlezhaError;
 use plan::{build_plan, opt_in_flags, preflight_guard, Action, Root};
 use report::{print_human, print_json};
 
-use crate::args::{app_dir, storage_root, OptSpec, Reading, STORAGE_ROOT};
+use crate::args::{self, app_dir, storage_root, OptSpec, Reading, STORAGE_ROOT};
 use crate::rpc::{self, controller_is_up, DEFAULT_PROBE_TIMEOUT_MS};
 
 pub(crate) const YES: OptSpec =
-    OptSpec::switch("--yes", "--yes").doc("Apply the reset. REQUIRED for any destructive action.");
+    args::YES.doc("Apply the reset. REQUIRED for any destructive action.");
 pub(crate) const DRY_RUN: OptSpec = OptSpec::switch("--dry-run", "--dry-run")
     .doc("Print the plan without touching the filesystem (exit 0).");
 const INCLUDE_CERTS: OptSpec =

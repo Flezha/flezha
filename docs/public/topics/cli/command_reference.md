@@ -75,7 +75,7 @@ rows as `flz <group> help`, which prints them on the command line, and
 | --- | --- |
 | `flz relay start <factory_id> [--id \| -i <id>] [--namespace \| -n <namespace>] [--init-values <json>] [--text \| -t <payload>] [--channel \| -c <ch>] [--plugins <json-array>] [--partitions <N>]` | Start a relay in a namespace, answering the id it runs under. |
 | `flz relay scale <group> <partitions> [--namespace \| -n <namespace>] [--timeout \| -t <ms>]` | Rescale a partition group in a namespace to a new size. |
-| `flz relay stop <relay_id> [--namespace \| -n <namespace>]` | Stop a relay in a namespace, or a whole partition group. |
+| `flz relay stop <relay_id> [--namespace \| -n <namespace>] [--timeout \| -t <ms>] [--no-wait]` | Stop a relay in a namespace, or a whole partition group. |
 | `flz relay state <relay_id> [--namespace \| -n <namespace>]` | A relay's live state, as JSON, and the change sequence it was read at. |
 | `flz relay list [--namespace \| -n <namespace>] [--limit <n>] [--after <cursor>] [--health <words>] [--factory <factory>] [--run <kind>] [--runner <runner>] [--search <text>]` | The relays in a namespace, one row each. |
 | `flz relay info [<relay_id>] [--namespace \| -n <namespace>]` | Every relay in a namespace as its Overwatch reports it. |
@@ -100,7 +100,7 @@ rows as `flz <group> help`, which prints them on the command line, and
 | `flz state at <relay/tasklet/cell_key> <seq \| iso8601-timestamp>` | One Cell's state at a past point, from its write-ahead log. |
 | `flz state rotate <relay/tasklet/cell_key>` | Force a compaction of one Cell. |
 | `flz state retention <relay_class> <hours>` | Set how long a relay class keeps its write-ahead history. |
-| `flz state delete <relay/tasklet/cell_key>` | Hard-delete one Cell's persisted state. |
+| `flz state delete <relay/tasklet/cell_key> [--yes]` | Hard-delete one Cell's persisted state. |
 | `flz state outbox <relay/tasklet/cell_key>` | One Cell's outbox, with its cursors, epoch and lag. |
 | `flz state journal <relay/instance>` | One instance's task journal, in append order, and the run's outcome. |
 | `flz state inbox <relay/instance>` | An instance's durable input log, record by record. |
@@ -114,7 +114,7 @@ rows as `flz <group> help`, which prints them on the command line, and
 | `flz dlq list [<relay_class>] [--limit <n>] [--after <cursor>]` | Every controller's parked entries, nearest-to-expiry first, each with the `node` holding it. |
 | `flz dlq show <relay/tasklet/entry-id>` | One parked entry, with the `node` holding it and its payload bytes if it carries any. |
 | `flz dlq replay <relay/tasklet/entry-id>` | Re-dispatch a parked payload to its relay. |
-| `flz dlq drop <relay/tasklet/entry-id>` | Discard a parked entry and its payload. |
+| `flz dlq drop <relay/tasklet/entry-id> [--yes]` | Discard a parked entry and its payload. |
 <!-- flz-reference:end -->
 
 ## [`flz schedule`](relay_commands.md#flz-schedule)
@@ -141,7 +141,7 @@ rows as `flz <group> help`, which prints them on the command line, and
 | `flz plugin help [<provider_id>]` | One plugin provider's help text, type, hooks and options. |
 | `flz plugin list [--installed] [--providers] [--namespace \| -n <namespace>] [--limit <n>] [--after <cursor>] [--provider <provider>] [--relay <relay_id>] [--search <text>]` | Every plugin enabled in a namespace. |
 | `flz plugin install <path-or-https-url>` | Place a plugin package (.fpz) from a path or an https:// URL. |
-| `flz plugin uninstall <plugin_id>` | Remove an installed plugin package. |
+| `flz plugin uninstall <plugin_id> [--yes]` | Remove an installed plugin package. |
 | `flz plugin sync` | Make the plugin root hold exactly the packages FLEZHA_PLUGINS declares. |
 <!-- flz-reference:end -->
 
@@ -152,7 +152,7 @@ rows as `flz <group> help`, which prints them on the command line, and
 | --- | --- |
 | `flz namespace list` | The namespaces in the durable catalog the caller may be shown, and the controllers each runs on. |
 | `flz namespace create <name> [X<key>=<value> ...] [--<key> <value> ...]` | Create a namespace. |
-| `flz namespace delete <name>` | Delete a namespace and the quota counters keyed on it. |
+| `flz namespace delete <name> [--yes]` | Delete a namespace and the quota counters keyed on it. |
 | `flz namespace show <name>` | One namespace record. |
 | `flz namespace set-quota <name> [X<key>=<value> ...] [--<key> <value> ...]` | Replace the namespace's quota overrides. |
 | `flz namespace set-migration <name> <cold\|hot>` | Set how the namespace's hub moves its relays, `cold` or `hot`. |

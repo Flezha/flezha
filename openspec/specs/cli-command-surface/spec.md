@@ -445,7 +445,7 @@ Every refusal and every error a `flz` verb renders SHALL be written to the stder
 
 A verb body evaluated on the controller SHALL write its failures to the stderr device bound to its request, which sends them to the stderr of the `flz` that sent it, and SHALL NOT name a local stream. A named stream selects the device registered under that name on the node the body is running on, which for every controller-side verb is the controller's log rather than the user's terminal.
 
-A failure SHALL be rendered by the error model's one renderer: in text, the line `error: <message> (<code>)` and, when the code has a hint, the line `hint: <hint>`; under `--json` or `--output json`, the one-line object `{"error": {"code", "class", "message", "details", "hint"}}`. A failure SHALL be rendered once: `flz` SHALL add no line of its own after a failure the controller rendered. `flz`'s own refusals, of the command line, of a controller it cannot reach or that does not accept its request, and of an `flzvm` it cannot start, SHALL be rendered in the same two forms by the same catalogue.
+A failure SHALL be rendered by the error model's one renderer: in text, the line `error: <message> (<code>)` and, when the code has a hint, the line `hint: <hint>`; under `--json` or `--output json`, the one-line object `{"error": {"code", "class", "message", "details", "hint"}}`. A failure SHALL be rendered once: `flz` SHALL add no line of its own after a failure the controller rendered. `flz`'s own refusals, of the command line, of a controller it cannot reach or that does not accept its request, and of an `flzvm` it cannot start, SHALL be rendered in the same two forms by the same catalogue. Under the rich style, and only when its stderr is a terminal, `flz` SHALL draw the same message, code and hint as one panel with the exit code, from the failure's JSON form, by one function for the controller's failures and its own; whenever stderr is not a terminal the text form above SHALL be written unchanged.
 
 A refused verb SHALL exit with the exit code of its error's class: 1 internal, 2 invalid, 3 unreachable, 4 denied, 5 not_found, 6 conflict, 7 unavailable. It SHALL halt the calling process without printing a language-level exit trace over the rendering. The verb's success output stays on stdout, and an acting verb's success output is text whatever the format.
 
@@ -494,6 +494,11 @@ A refused verb SHALL exit with the exit code of its error's class: 1 internal, 2
   reached, a controller that is not running, a verb whose controller answers not ready, and
   an uncatalogued reason injected in a test
 - **THEN** they SHALL exit 2, 4, 5, 6, 6, 3, 7 and 1 in that order
+
+#### Scenario: A terminal draws the same fields as a panel
+
+- **WHEN** `flz namespace delete ghost --yes` is run with stdout and stderr on a terminal and `ghost` does not exist
+- **THEN** stderr SHALL carry one panel holding the same message, `namespace.not_found`, `flz namespace list` and exit code 5, and the same command with stderr redirected to a file SHALL write exactly the two text lines
 
 ### Requirement: `flz namespace list` SHALL answer from the namespace catalog
 
@@ -808,4 +813,129 @@ catalogue operation, with no handler of its own.
 
 - **WHEN** `flz relay start f --plugins '[{"name":"k","bogus":1}]'` is run
 - **THEN** the run SHALL exit non-zero with `plugin.fields_unknown` naming `bogus`, and the CLI SHALL have sent the request
+
+### Requirement: `flz` SHALL use the rich style only for a person at a terminal
+
+`flz` SHALL ask for the rich style only when its stdout is a terminal, `NO_COLOR` is unset or empty, `TERM` is not `dumb` and the output format is text, and SHALL send nothing about style otherwise. Under the rich style an answer MAY be drawn with colour, a ✔ or ✘ line per finished step or item, a panel summing up an acting verb, a next-step hint line, a listing as a bordered table sized to its content and to the terminal's width under a title line, health in its colour, and a spinner on stderr while a request is in flight with nothing yet received. An answer that already lists per-item outcomes, such as a partition group's started and already-running members or `plugin sync`'s placed, kept and removed packages, SHALL be drawn one line per item. In every other case the bytes `flz` writes SHALL be exactly those it writes without this requirement, and `--json` SHALL be unaffected. Every renderer SHALL have one body for both styles.
+
+#### Scenario: Piped output is unchanged
+
+- **WHEN** `flz relay list -n sensors` is run with stdout piped, against the same controller state, before and after this change
+- **THEN** the two outputs SHALL be byte-identical, and no help capture SHALL change
+
+#### Scenario: NO_COLOR and a dumb terminal select plain
+
+- **WHEN** `flz relay list -n sensors` is run on a terminal once with `NO_COLOR=1` and once with `TERM=dumb`
+- **THEN** both outputs SHALL carry no escape sequence and SHALL equal the piped output
+
+#### Scenario: A terminal sees the rich style
+
+- **WHEN** `flz relay start temperature-rollup -n sensors --partitions 4` succeeds on a terminal
+- **THEN** stdout SHALL carry one ✔ line per member and a panel naming the group, and the request SHALL have carried `style: "rich"`
+
+#### Scenario: A listing is a table on a terminal
+
+- **WHEN** `flz relay list -n sensors` is run on a terminal
+- **THEN** stdout SHALL carry a title line and one bordered table holding the same columns and rows as the piped output, each column as wide as its widest cell, with each health word in its colour
+
+#### Scenario: A wide table fits the terminal
+
+- **WHEN** a listing's rich table would be wider than the terminal `flz` reports
+- **THEN** its widest columns SHALL narrow until the table fits, a cut cell SHALL end in `…`, and the plain drawing of the same rows SHALL keep every cell whole
+
+#### Scenario: One body per renderer
+
+- **WHEN** each changed renderer is called with and without `style: "rich"`
+- **THEN** the call without it SHALL print the bytes the renderer printed before this change
+
+### Requirement: A verb SHALL offer a search picker for a missing id on a terminal
+
+`flz relay stop`, `relay diagnose` and `plugin uninstall`, run without their id while stdin and stdout are terminals of at least 80 columns and 20 rows, SHALL open a search picker instead of refusing. The verb SHALL declare the picker's source on its positional in its verb table. Typed words SHALL narrow the list to names containing every word in any case; Tab SHALL cycle a health filter; arrow keys and PgUp/PgDn SHALL move within a fixed window; Enter SHALL choose the selected id and run the verb with it; Esc SHALL clear the search, or cancel when it is empty. A relay search SHALL fetch one page of the paged relay listing (`limit` at most 50, the words as its text filter, the health as its health filter), and the picker SHALL never hold more than one page; it SHALL show the filter's total and how many rows are not shown. Keys already waiting SHALL be applied together before one fetch and one redraw, and an answer to an older search SHALL be dropped. A fetch that fails SHALL keep the last page shown with a line saying so, and nothing SHALL act until Enter. Cancelling or Ctrl-C SHALL restore the terminal, send no acting request and exit 130. Off a terminal, or on a smaller one, a missing id SHALL be refused with the usage line and exit 2, as before.
+
+#### Scenario: A missing relay id opens the picker
+
+- **WHEN** `flz relay stop -n sensors` is run on a terminal in a namespace of 10,000 relays
+- **THEN** a picker SHALL open showing the total, and every listing request it sends SHALL carry a `limit` of at most 50
+
+#### Scenario: Words narrow and Enter acts
+
+- **WHEN** `west temp` is typed and Enter is pressed on a row
+- **THEN** every shown name SHALL contain `west` and `temp`, and `Relay.stop` SHALL be sent for the chosen id only
+
+#### Scenario: A held key stops at release
+
+- **WHEN** sixty down-arrow keys arrive before the picker has redrawn once
+- **THEN** the picker SHALL redraw once with the selection moved by sixty rows, clamped to the page, and SHALL process no key after the last one
+
+#### Scenario: Cancelling changes nothing
+
+- **WHEN** Esc is pressed on an empty search, or Ctrl-C at any time
+- **THEN** the terminal SHALL be back in its original mode, no acting request SHALL have been sent, and the exit code SHALL be 130
+
+#### Scenario: A lost controller keeps the page
+
+- **WHEN** a search's fetch fails because the controller stopped answering
+- **THEN** the last page SHALL stay shown with a line saying the controller is not answering, and the next key SHALL retry the fetch
+
+#### Scenario: No terminal, no picker
+
+- **WHEN** `flz relay stop -n sensors` is run with stdin or stdout not a terminal
+- **THEN** it SHALL be refused with the usage line and exit 2, and SHALL wait for no input
+
+### Requirement: An irreversible verb SHALL ask first on a terminal and never off one
+
+`flz plugin uninstall`, `namespace delete`, `state delete` and `dlq drop` SHALL declare a question in their verb table. When stdin and stdout are terminals and `--yes` is not given, `flz` SHALL ask the question with a y/N answer before sending any request, run the verb on `y` or `yes` in any case, and otherwise print `Kept, nothing changed.` and exit 130. `--yes` SHALL be one option shared with `flz reset`. Off a terminal no question SHALL be asked and the verb SHALL run exactly as it did before this requirement.
+
+#### Scenario: A terminal asks before uninstalling
+
+- **WHEN** `flz plugin uninstall kafka` is run on a terminal and the answer is empty
+- **THEN** no archive SHALL be removed, stdout SHALL carry `Kept, nothing changed.` and the exit code SHALL be 130
+
+#### Scenario: --yes skips the question
+
+- **WHEN** `flz plugin uninstall kafka --yes` is run on a terminal
+- **THEN** no question SHALL be asked and the plugin SHALL be uninstalled
+
+#### Scenario: A script is never asked
+
+- **WHEN** `flz namespace delete ghost` is run with stdin not a terminal and `ghost` does not exist
+- **THEN** no question SHALL be asked, the error SHALL be `namespace.not_found` and the exit code SHALL be 5
+
+### Requirement: `flz relay stop` SHALL wait until the relay has stopped
+
+When `Relay.stop` answers that a steps relay's cooperative stop is under way, `flz relay stop` SHALL wait, on the controller, until the relay is no longer live (gone, or its completion recorded), for at most `--timeout <ms>` (default 60000), and then exit 0. When the time runs out it SHALL fail with `relay.stop_pending`, class `unavailable`, exit 7, whose message says the stop goes on. `--no-wait` SHALL return as soon as `Relay.stop` answers. Ctrl-C during the wait SHALL end `flz` with exit 130 and SHALL NOT cancel the stop. A stop whose answer is already final, such as a flow relay's, SHALL NOT be followed.
+
+#### Scenario: A steps relay's stop is followed to its end
+
+- **WHEN** `flz relay stop steps-1 -n sensors` stops a running steps relay
+- **THEN** `flz` SHALL exit 0 only after `steps-1` is no longer live
+
+#### Scenario: A stop that outlasts the timeout
+
+- **WHEN** `flz relay stop steps-1 -n sensors --timeout 1000` is run and the relay is still running after one second
+- **THEN** stderr SHALL carry `relay.stop_pending`, the exit code SHALL be 7, and the stop SHALL continue on the controller
+
+#### Scenario: --no-wait keeps the old timing
+
+- **WHEN** `flz relay stop steps-1 -n sensors --no-wait` is run
+- **THEN** `flz` SHALL exit as soon as `Relay.stop` answers
+
+#### Scenario: Ctrl-C ends the wait, not the stop
+
+- **WHEN** Ctrl-C is pressed while `flz relay stop steps-1 -n sensors` waits
+- **THEN** `flz` SHALL exit 130 and `steps-1` SHALL still end with completion status `cancelled`
+
+### Requirement: Connecting SHALL be retried on a terminal only
+
+When the controller cannot be reached and stdout is a terminal, `flz` SHALL try twice more, after 0.5 s and then 1.5 s, showing a spinner, before failing with `controller.unreachable`. Off a terminal it SHALL fail at the first refusal, as before. No request SHALL be retried once it has been sent.
+
+#### Scenario: A script fails at once
+
+- **WHEN** `flz relay list -n sensors` is run with stdout piped and no controller running
+- **THEN** it SHALL exit 3 with `controller.unreachable` after one attempt
+
+#### Scenario: A terminal tries three times
+
+- **WHEN** the same command is run on a terminal with no controller running
+- **THEN** it SHALL attempt the connection three times before exiting 3
 

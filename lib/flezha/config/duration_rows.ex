@@ -81,6 +81,10 @@ defmodule Flezha.Config.DurationRows do
     {:cli_close_wait_ms, :ms, 5_000, []},
     # How long a streaming verb runs when its request names no window.
     {:cli_stream_window_ms, :ms, 30_000, []},
+    # How long `flz relay stop` waits for a steps relay's cooperative stop to
+    # end when its request names no time, and how often it looks.
+    {:cli_stop_wait_ms, :ms, 60_000, []},
+    {:cli_stop_poll_ms, :ms, 500, []},
     {:runner_lookup_ms, :ms, 5_000, []},
     {:runner_evict_call_ms, :ms, 5_000, []},
     {:drop_marks_call_ms, :ms, 5_000, []},

@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use crate::args::{Positional, Reading, AFTER, LIMIT};
+use crate::args::{Positional, Reading, AFTER, ASKED_YES, LIMIT};
 use crate::dispatch::{Arg, Command, Missing, Verb};
 use crate::rpc;
 
@@ -27,6 +27,8 @@ pub(crate) const TABLE: Command = Command {
             .calls(&["Dlq.replay"]),
         Verb::door("drop")
             .taking(ENTRY_REF)
+            .reading(&[ASKED_YES])
+            .asks_first("Drop dead letter {}? This cannot be undone.")
             .strict()
             .calls(&["Dlq.drop"]),
     ],

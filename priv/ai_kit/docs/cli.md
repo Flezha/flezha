@@ -94,6 +94,44 @@ say; `flz reset`, which deletes data; `flz relay start` and `flz schedule add`,
 which would run a relay without the setting meant; `flz mcp`; and every
 `flz dlq` verb.
 
+## On a terminal and in scripts
+
+`flz` looks at where its output goes. On a terminal it draws what it prints:
+a finished step gets a ✔ line, a listing is a bordered table sized to its
+content, an acting verb ends with a short panel and the next command to try,
+a spinner runs on stderr while the controller works, and a failure is a panel
+holding its message, code, next command and exit code.
+
+Everywhere else, a pipe, a file or a CI job, it prints the plain text these
+pages show, byte for byte, and never asks anything. `NO_COLOR=1` or
+`TERM=dumb` give the plain text on a terminal too, and `--json` is never
+drawn.
+
+Only on a terminal:
+
+- **A search for a missing id.** Leaving out the relay of `flz relay stop` or
+  `flz relay diagnose`, or the plugin of `flz plugin uninstall`, opens a
+  search. Typed words narrow the list to names holding every word, Tab
+  filters by health, the arrows and PgUp/PgDn move, Enter chooses and Esc
+  clears the search or, when it is empty, cancels. Each search asks for one
+  page of at most 50 rows, so it stays quick with thousands of relays. Off a
+  terminal the missing id is refused with exit 2, as before.
+- **A question before what cannot be undone.** `flz plugin uninstall`,
+  `flz namespace delete`, `flz state delete` and `flz dlq drop` ask y/N
+  first; `--yes` answers it ahead. Off a terminal they act without asking.
+- **Retries while connecting.** A controller that cannot be reached is tried
+  three times over about two seconds before the verb fails. Off a terminal it
+  fails at once with exit 3, so a script decides when to try again.
+
+A "no", Esc on an empty search, or Ctrl-C in a search exits 130 with nothing
+changed.
+
+`flz relay stop` waits until a steps relay has ended, for at most
+`--timeout <ms>` (60000 by default), and exits 7 with `relay.stop_pending`
+when it is still stopping; the stop carries on either way. `--no-wait`
+returns as soon as the stop is accepted, and Ctrl-C while it waits stops the
+waiting, not the stop.
+
 ## Listing by the page
 
 `flz relay list`, `flz plugin list` and `flz dlq list` print every row unless
@@ -110,8 +148,8 @@ $ flz relay list --limit 50 --health unhealthy --after g2gDdwpyZWxheV9saXN0...
 
 The filters narrow the rows before they are counted. `flz relay list` takes
 `--health` (health words, comma-separated; `unhealthy` names every fault),
-`--factory`, `--run` (`flow` or `steps`), `--runner` and `--search`, a piece
-of the relay or factory id in any case. `flz plugin list` takes `--provider`,
+`--factory`, `--run` (`flow` or `steps`), `--runner` and `--search`, words
+each found in the relay or factory id, in any case. `flz plugin list` takes `--provider`,
 `--relay` (the plugins bound to that relay) and `--search`; a paged plugin row
 names at most 10 of its relays and how many there are in all. `flz dlq list`
 pages newest first. A cursor belongs to the listing and the order that printed

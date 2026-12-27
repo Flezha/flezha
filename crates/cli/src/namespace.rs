@@ -1,4 +1,4 @@
-use crate::args::{Positional, Reading};
+use crate::args::{Positional, Reading, ASKED_YES};
 use crate::dispatch::{self, Arg, Command, Missing, Verb};
 use crate::{help, rpc};
 
@@ -17,6 +17,8 @@ pub(crate) const TABLE: Command = Command {
             .calls(&["Namespace.create"]),
         Verb::door("delete")
             .taking(NAME)
+            .reading(&[ASKED_YES])
+            .asks_first("Delete namespace {}? This cannot be undone.")
             .calls(&["Namespace.delete"]),
         Verb::door("show").taking(NAME).calls(&["Namespace.get"]),
         Verb::door("set-quota")

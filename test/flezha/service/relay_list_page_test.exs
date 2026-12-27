@@ -119,6 +119,11 @@ defmodule Flezha.Service.RelayListPageTest do
     assert ids(page(filter: [group: "ohlc"])) == ["ohlc"]
     assert ids(page(filter: [text: "R001"])) == ["r0010"]
     assert ids(page(filter: %{"text" => "CANDLE"})) == ["ohlc"]
+    # Every word must appear, in the id or the factory, so a search narrows as
+    # it is typed.
+    assert ids(page(filter: [text: "r00 10"])) == ["r0010"]
+    assert ids(page(filter: [text: "r0010 prices"])) == ["r0010"]
+    assert ids(page(filter: [text: "r0010 orders"])) == []
   end
 
   test "a run filter keeps only that run kind, a steps group as one row" do

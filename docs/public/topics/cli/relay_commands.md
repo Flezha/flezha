@@ -132,6 +132,12 @@ Relay has been stopped
 Relay stopped successfully.
 ```
 
+A steps relay stops cooperatively: it finishes the work in flight, ends
+`cancelled` and is removed. `flz relay stop` waits until it has, for at most
+`--timeout <ms>` (60000 by default), and exits 7 with `relay.stop_pending` if it
+is still stopping then; the stop carries on either way. `--no-wait` returns as
+soon as the stop is accepted.
+
 `call` waits for the answer, the first output the input causes on an output, and
 prints only that, so a script can use it as it is. `--answer-channel <ch>` waits
 for the output on that channel instead

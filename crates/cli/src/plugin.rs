@@ -1,14 +1,16 @@
 use serde_json::{Map, Value};
 
-use crate::args::{OptSpec, Positional, Reading, AFTER, LIMIT, NAMESPACE, SEARCH};
+use crate::args::{OptSpec, Positional, Reading, AFTER, ASKED_YES, LIMIT, NAMESPACE, SEARCH};
 use crate::dispatch::{Arg, Command, Missing, Verb};
 use crate::help;
+use crate::picker::Source;
 use crate::rpc::{self, text};
 use crate::settings::{
     extract_hook_flags, extract_opts, extract_x_flags, filter_out_hook_entries, flags_object,
 };
 
-const PLUGIN_ID: &[Positional] = &[Positional::required("<plugin_id>")];
+const PLUGIN_ID: &[Positional] =
+    &[Positional::required("<plugin_id>").picked_from(Source::Plugins)];
 const NAME: &[Positional] = &[Positional::required("<name>")];
 const SOURCE: &[Positional] = &[Positional::required("<path-or-https-url>")];
 const INSTALLED: OptSpec =
@@ -92,6 +94,8 @@ pub(crate) const TABLE: Command = Command {
             local(read, "uninstall", &[read.pos(PLUGIN_ID[0].name)])
         })
         .taking(PLUGIN_ID)
+        .reading(&[ASKED_YES])
+        .asks_first("Remove plugin {} from the plugin root? This cannot be undone.")
         .about("Remove an installed plugin package."),
         Verb::new("sync", |read| local(read, "sync", &[]))
             .about("Make the plugin root hold exactly the packages FLEZHA_PLUGINS declares."),

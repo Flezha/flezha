@@ -1,4 +1,4 @@
-use crate::args::Positional;
+use crate::args::{Positional, ASKED_YES};
 use crate::dispatch::{Command, Missing, Verb};
 use crate::help;
 
@@ -29,7 +29,11 @@ pub(crate) const TABLE: Command = Command {
                 Positional::number("<hours>"),
             ])
             .calls(&["Steps.set_retention"]),
-        Verb::door("delete").taking(CELL).calls(&["Steps.delete"]),
+        Verb::door("delete")
+            .taking(CELL)
+            .reading(&[ASKED_YES])
+            .asks_first("Delete the state of Cell {}? This cannot be undone.")
+            .calls(&["Steps.delete"]),
         Verb::door("outbox").taking(CELL).calls(&["Steps.outbox"]),
         Verb::door("journal")
             .taking(&[Positional::required("<relay/instance>")])
