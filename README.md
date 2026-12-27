@@ -17,7 +17,7 @@ placement, retries and crash recovery.
 
 > Flezha 0.2.0 is an early release: interfaces may still change between versions until 1.0.
 
-![The flz CLI starting a relay, sending to it, plugging in a file writer and listening live](docs/public/assets/flz-cli-demo.svg)
+![The flz CLI starting relays and a partition group, listing them as a table, and stopping them by searching for them](docs/public/assets/flz-cli-demo.gif)
 
 Code that processes data tends to grow the same scaffolding around it: somewhere
 to keep state, a way to recover after a crash, retries, a way to spread the work
