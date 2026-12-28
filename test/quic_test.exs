@@ -165,6 +165,12 @@ defmodule FlezhaQuicTest do
 
       refute_receive {:connected, _, _}, 100
       assert FleetManager.active_runners(refused_namespace) == []
+
+      # The runner is told why, not left to wait out its ack window.
+      printed =
+        NodeTestHelper.read_port(port, &(&1 =~ "cryptographic handshake failed"), 5_000)
+
+      assert printed =~ "cryptographic handshake failed"
     after
       if port_alive?(port), do: Port.close(port)
     end

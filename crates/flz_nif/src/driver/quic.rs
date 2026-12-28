@@ -392,7 +392,14 @@ impl Transport for Quic {
             }
         }
         for ch in &lost {
-            self.connections.remove(ch);
+            // The close quinn queued goes out first, so a refused peer hears why.
+            if let Some(mut conn_state) = self.connections.remove(ch) {
+                let _ = flush_transmits(
+                    &mut conn_state.connection,
+                    &self.udp,
+                    &mut self.transmit_buf,
+                );
+            }
         }
         pass
     }
