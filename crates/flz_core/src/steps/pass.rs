@@ -458,8 +458,10 @@ impl Decide<'_, '_, '_> {
         self.settle_pass();
     }
 
-    /// Nothing owed: a failed or cancelled pass is resolved, a healthy one
-    /// sealed once every commit is durable.
+    /// Nothing owed: once every stage has run and every commit is answered,
+    /// a failed or cancelled pass is resolved, a healthy one sealed. A commit
+    /// already sent may still be journaled, so its stage is undone only after
+    /// the answer, keeping its `compensated` entry after its `task_committed`.
     pub(super) fn settle_pass(&mut self) {
         if self.s.phase != Phase::Running {
             return;
@@ -470,19 +472,12 @@ impl Decide<'_, '_, '_> {
         if pass
             .stages
             .values()
-            .any(|stage| stage.state == StageState::Running)
+            .any(|stage| stage.state != StageState::Done)
         {
             return;
         }
         if pass.failure.is_some() || self.cancelled() {
             return self.resolve_failure();
-        }
-        if pass
-            .stages
-            .values()
-            .any(|stage| matches!(stage.state, StageState::Committing(_)))
-        {
-            return;
         }
         self.seal();
     }
@@ -491,20 +486,11 @@ impl Decide<'_, '_, '_> {
         let Some(pass) = self.s.pass.as_ref() else {
             return;
         };
-        let owed_acks: Vec<u64> = pass
-            .stages
-            .values()
-            .filter_map(|stage| match stage.state {
-                StageState::Committing(id) => Some(id),
-                _ => None,
-            })
-            .collect();
         let channel = pass.channel;
         let offset = pass.consumed_offset;
         let call = pass.call.clone();
         let failure = pass.failure.clone();
         let message_pass = matches!(pass.origin, PassOrigin::Message { .. });
-        self.drop_barriers(owed_acks);
         // A root whose message was unreadable, with nothing of the pass done:
         // the message parks under its entry channel and the pass never
         // happened.

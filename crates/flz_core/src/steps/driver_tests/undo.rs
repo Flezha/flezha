@@ -3,6 +3,8 @@
 //! ack, and an entry never journaled leaves its Cell unmarked and ends the
 //! run `error` naming the tasklet, while the rest of the undo still runs.
 
+use std::sync::atomic::AtomicUsize;
+
 use super::*;
 use crate::pb::command_request::Command;
 use crate::state_sink::COMPENSATION_DONE_PAYLOAD_ID;
@@ -105,6 +107,19 @@ fn saga_hooked(
     hook_fails: Option<&'static str>,
     answer: impl Fn(&Command, &[String]) -> Answer,
 ) -> (Seen, Vec<String>) {
+    let host = |edge: &dyn Fn(&str) -> u32| saga_host([edge("m1"), edge("m2")], hook_fails);
+    run_saga(id, saga_json, host, ack_timeout_ms, answer)
+}
+
+/// One message through the class `json` builds, served by the host `host`
+/// builds from its edge channels, to the run's end.
+fn run_saga(
+    id: &str,
+    json: fn(&str) -> String,
+    host: impl FnOnce(&dyn Fn(&str) -> u32) -> FakeHost,
+    ack_timeout_ms: Option<&str>,
+    answer: impl Fn(&Command, &[String]) -> Answer,
+) -> (Seen, Vec<String>) {
     const ACK_TIMEOUT: &str = "FLEZHA_STEPS_ACK_TIMEOUT_MS";
     let (_env, _sink, rx) = turn_env();
     if let Some(ms) = ack_timeout_ms {
@@ -112,11 +127,10 @@ fn saga_hooked(
     }
     let marks = capture_marks();
     let factory = format!("{id}_{}", std::process::id());
-    crate::host::register_host_class_json(saga_json(&factory).as_bytes())
+    crate::host::register_host_class_json(json(&factory).as_bytes())
         .expect("the saga class registers");
     let topology = crate::relay::registry::get_class(&factory).expect("registered");
-    let edge = |name| topology.lookup_channel_id(name).expect("an edge channel");
-    let _host = saga_host([edge("m1"), edge("m2")], hook_fails);
+    let _host = host(&|name| topology.lookup_channel_id(name).expect("an edge channel"));
     let mut node = RunnerNode::new("test-ns".to_string());
     bind_turns(&mut node, &factory, id, None);
     feed_at(&node.get_relay(id).expect("bound"), b"order", 0);
@@ -225,4 +239,91 @@ fn a_compensation_never_acked_ends_error_and_the_other_cell_is_still_marked() {
         "{error}"
     );
     assert_eq!(seen.undo, "partial");
+}
+
+/// `a` fans out to `b` and `c`; `b` releases to `out`, `c` fails its two
+/// attempts 20 ms apart, so `b` has finished and sent its commit first.
+fn fan_json(id: &str) -> String {
+    format!(
+        r#"{{"factory_id":"{id}","sdk_lang":1,"sdk_version":"0.1.0",
+             "durable":{{"local":{{"sleep_after":false}}}},
+             "channels":[{{"name":"in","kind":"entry","chains":[[{{"link":"into","tasklet":0}}]]}},
+                         {{"name":"m1","kind":"inter_task","producer":0,
+                           "retry_max":2,"retry_backoff_ms":20,
+                           "chains":[[{{"link":"into","tasklet":1}}],[{{"link":"into","tasklet":2}}]]}},
+                         {{"name":"out","kind":"plugin","producer":1,
+                           "chains":[[{{"link":"sink","name":"out"}}]]}}],
+             "tasklets":[{{"name":"a","compensate_overridden":true}},
+                         {{"name":"b","compensate_overridden":true}},{{"name":"c"}}],
+             "run":{{"steps":{{"each":"per_input","on_failure":"undo_all"}}}}}}"#
+    )
+}
+
+fn fan_host(m1: u32) -> FakeHost {
+    FakeHost::answering(move |payload, applied| match payload {
+        EnginePayload::Work { slot, items, .. } => schema::ActivationOutcome::Work(
+            items
+                .iter()
+                .map(|item| match (slot.tasklet_id, &item.item) {
+                    (0, CellItem::Input(payload)) => {
+                        let bytes = host_bytes(&payload.value);
+                        let mut fanned = forwarded(m1, 1, &bytes);
+                        fanned.outputs.extend(forwarded(m1, 2, &bytes).outputs);
+                        fanned
+                    }
+                    (1, _) => effect(schema::Verdict::Ok, b"b"),
+                    _ => effect(
+                        schema::Verdict::RetryableError {
+                            message: "out of stock".to_string(),
+                        },
+                        &[],
+                    ),
+                })
+                .collect(),
+        ),
+        other => answer(other, applied, &|_: &[u8]| schema::Verdict::Ok),
+    })
+}
+
+#[test]
+fn a_sibling_whose_commit_is_in_flight_is_undone_only_after_its_answer() {
+    // `b`'s first commit send goes unanswered past `c`'s failure; its re-send
+    // is acked. Its undo entry must not go out before that answer, or the
+    // controller may journal `compensated` ahead of `task_committed`.
+    let b_sends = AtomicUsize::new(0);
+    let undone_unanswered = AtomicBool::new(false);
+    let host = |edge: &dyn Fn(&str) -> u32| fan_host(edge("m1"));
+    let (seen, marks) = run_saga(
+        "fan-in-flight",
+        fan_json,
+        host,
+        Some("150"),
+        |command, _| match command {
+            Command::TaskCommit(t) if t.task_idx == 1 && !t.compensating => {
+                if b_sends.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Answer::Ignore
+                } else {
+                    Answer::Ack
+                }
+            }
+            Command::TaskCommit(t) if t.task_idx == 1 => {
+                undone_unanswered.store(b_sends.load(Ordering::SeqCst) == 1, Ordering::SeqCst);
+                Answer::Ack
+            }
+            _ => Answer::Ack,
+        },
+    );
+    assert!(
+        !undone_unanswered.load(Ordering::SeqCst),
+        "b was undone while its commit was unanswered"
+    );
+    assert_eq!(
+        b_sends.load(Ordering::SeqCst),
+        2,
+        "b's commit was sent again"
+    );
+    assert_eq!(marks, ["b", "a"]);
+    let (status, error) = seen.done.expect("the run ended");
+    assert_eq!(status, "error");
+    assert!(error.contains("out of stock"), "{error}");
 }
