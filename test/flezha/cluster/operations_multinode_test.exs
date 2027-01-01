@@ -146,11 +146,15 @@ defmodule Flezha.Cluster.OperationsMultiNodeTest do
     assert details["node"] == to_string(peer)
     assert ScheduleStore.list() == []
 
-    # Found and fired on the peer, where no runner serves its factory.
+    # Found and fired on the peer, where no runner serves its factory. The
+    # fire runs under this test's group leader, so its line comes back through
+    # the peer's logger proxy, after the call has answered.
     log =
       capture_log(fn ->
-        assert {:error, %Flezha.Error{code: "relay.factory_unknown"}} =
-                 Schedule.run("nightly", @context)
+        NodeTestHelper.await_logged(~r/nightly@manual-/, fn ->
+          assert {:error, %Flezha.Error{code: "relay.factory_unknown"}} =
+                   Schedule.run("nightly", @context)
+        end)
       end)
 
     assert log =~ "spawn_failed" and log =~ "nightly@manual-"
