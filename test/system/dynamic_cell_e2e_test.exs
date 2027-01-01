@@ -94,8 +94,12 @@ defmodule FlezhaTest.System.DynamicCellE2ETest do
     RelayTestHelper.cast_io(relay_id, namespace, "#{key}:hello", %{"input_type" => "2"})
     RelayTestHelper.cast_io(relay_id, namespace, "#{other}:bye", %{"input_type" => "2"})
 
-    assert wait_until(fn -> cell_keys(namespace, relay_id) == [key, other] end, 15_000),
-           "both keys should be live before the read is narrowed"
+    # A live read serves each Cell as applied: a key whose input is still
+    # queued reads as its init state, so wait for both inputs, not both keys.
+    applied = %{key => %{"seen" => ["#{key}:hello"]}, other => %{"seen" => ["#{other}:bye"]}}
+
+    assert wait_until(fn -> live_cells(namespace, relay_id) == applied end, 15_000),
+           "both keys should hold their input before the read is narrowed"
 
     assert {:ok, json, seq} =
              RelayManager.get_cell_state(namespace, relay_id, %{
@@ -201,10 +205,17 @@ defmodule FlezhaTest.System.DynamicCellE2ETest do
   # keying (it was reached identically through the deleted `cellKey` hook)
   # and closing it is a Java durability change, not an authoring-surface one.
   defp cell_keys(namespace, relay_id) do
+    case live_cells(namespace, relay_id) do
+      nil -> nil
+      by_key -> by_key |> Map.keys() |> Enum.sort()
+    end
+  end
+
+  defp live_cells(namespace, relay_id) do
     with {:ok, json} <- RelayManager.get_cell_state(namespace, relay_id),
          %{@tasklet => by_key} when is_map(by_key) <-
            Payloader.json_to_map(json) do
-      by_key |> Map.keys() |> Enum.sort()
+      by_key
     else
       _ -> nil
     end
